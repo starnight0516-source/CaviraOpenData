@@ -15,10 +15,6 @@ import java.net.URL
 import java.net.URLEncoder
 import kotlin.math.*
 
-/**
- * TDX 運輸資料流通服務 OAuth 2.0 客戶端
- * - 內建 Token 快取與 API 結果 TTL 快取（預設 8 分鐘），保護每月免費點數
- */
 class TdxClient(
     private val clientId: String = DEFAULT_TDX_CLIENT_ID,
     private val clientSecret: String = DEFAULT_TDX_CLIENT_SECRET
@@ -35,7 +31,16 @@ class TdxClient(
     private data class CachedParking(val list: List<ParkingLot>, val fetchedAtMs: Long)
     private val parkingCache = mutableMapOf<String, CachedParking>()
 
-    private val ttlMs = 8 * 60 * 1000L // 8 分鐘智慧冷卻快取
+    private val ttlMs = 8 * 60 * 1000L
+
+    private fun extractArray(raw: String, key: String): JSONArray {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+        } else {
+            JSONObject(trimmed).optJSONArray(key) ?: JSONArray()
+        }
+    }
 
     private suspend fun getAccessToken(): String? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -55,13 +60,20 @@ class TdxClient(
                 "&client_id=${URLEncoder.encode(clientId, "UTF-8")}" +
                 "&client_secret=${URLEncoder.encode(clientSecret, "UTF-8")}"
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-            if (conn.responseCode !in 200..299) { conn.disconnect(); return@runCatching null }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
             val resp = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             conn.disconnect()
             val obj = JSONObject(resp)
             val token = obj.optString("access_token")
             val expiresIn = obj.optLong("expires_in", 86400L)
-            if (token.isNotBlank()) { cachedToken = token; tokenExpireAtMs = now + expiresIn * 1000L; token } else null
+            if (token.isNotBlank()) {
+                cachedToken = token
+                tokenExpireAtMs = now + expiresIn * 1000L
+                token
+            } else null
         }.getOrNull()
     }
 
@@ -75,7 +87,10 @@ class TdxClient(
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Accept", "application/json")
             }
-            if (conn.responseCode !in 200..299) { conn.disconnect(); return@runCatching null }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
             val resp = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             conn.disconnect()
             resp
@@ -88,7 +103,7 @@ class TdxClient(
         val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=18&%24format=JSON"
         val raw = tdxGet(url) ?: return@withContext cachedCctvs
         runCatching {
-            val arr = JSONObject(raw).optJSONArray("CCTVs") ?: JSONArray()
+            val arr = extractArray(raw, "CCTVs")
             val list = mutableListOf<CctvFeed>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
@@ -96,10 +111,29 @@ class TdxClient(
                 if (streamUrl.isBlank()) continue
                 val roadName = obj.optString("RoadName", "國道")
                 val loc = (obj.optString("RoadDirection", "") + " " + obj.optString("LocationMile", "")).trim()
-                val subGroup = when { roadName.contains("1") -> "國1"; roadName.contains("3") -> "國3"; roadName.contains("5") -> "國5"; else -> "國道" }
-                list.add(CctvFeed(obj.optString("CCTVID", "tdx_fw_$i"), obj.optString("PositionDescription", "$roadName $loc"), "國道", subGroup, loc.ifBlank { roadName }, "TDX LIVE", "串流中", streamUrl))
+                val subGroup = when {
+                    roadName.contains("1") -> "國1"
+                    roadName.contains("3") -> "國3"
+                    roadName.contains("5") -> "國5"
+                    else -> "國道"
+                }
+                list.add(
+                    CctvFeed(
+                        id = obj.optString("CCTVID", "tdx_fw_$i"),
+                        title = obj.optString("PositionDescription", "$roadName $loc"),
+                        category = "國道",
+                        subGroup = subGroup,
+                        location = loc.ifBlank { roadName },
+                        speedText = "TDX LIVE",
+                        status = "串流中",
+                        streamUrl = streamUrl
+                    )
+                )
             }
-            if (list.isNotEmpty()) { cachedCctvs = list; cctvFetchedAtMs = now }
+            if (list.isNotEmpty()) {
+                cachedCctvs = list
+                cctvFetchedAtMs = now
+            }
             list
         }.getOrElse { cachedCctvs }
     }
@@ -110,25 +144,45 @@ class TdxClient(
         val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/Live/Freeway?%24top=20&%24format=JSON"
         val raw = tdxGet(url) ?: return@withContext cachedSections
         runCatching {
-            val arr = JSONObject(raw).optJSONArray("LiveTraffics") ?: JSONArray()
+            val arr = extractArray(raw, "LiveTraffics")
             val list = mutableListOf<RoadSection1968>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val sectionId = obj.optString("SectionID", "SEC-$i")
                 val speed = obj.optInt("TravelSpeed", 80).coerceIn(0, 130)
                 val cong = obj.optInt("CongestionLevel", 1)
-                val note = when (cong) { 4, 5 -> "車多壅塞，建議留意替代道路"; 3 -> "車流量稍多"; else -> "" }
-                list.add(RoadSection1968("TDX 國道即時", "國道", if (sectionId.startsWith("0001")) "國1" else if (sectionId.startsWith("0003")) "國3" else "國道", "路段 $sectionId", "即時偵測", speed, (speed + (i % 5) - 2).coerceIn(15, 120), note))
+                val note = when (cong) {
+                    4, 5 -> "車多壅塞，建議留意替代道路"
+                    3 -> "車流量稍多"
+                    else -> ""
+                }
+                list.add(
+                    RoadSection1968(
+                        roadName = "TDX 國道即時",
+                        roadGroup = "國道",
+                        subGroup = if (sectionId.startsWith("0001")) "國1" else if (sectionId.startsWith("0003")) "國3" else "國道",
+                        sectionName = "路段 $sectionId",
+                        kmRange = "即時偵測",
+                        northSpeed = speed,
+                        southSpeed = (speed + (i % 5) - 2).coerceIn(15, 120),
+                        eventNote = note
+                    )
+                )
             }
-            if (list.isNotEmpty()) { cachedSections = list; sectionFetchedAtMs = now }
+            if (list.isNotEmpty()) {
+                cachedSections = list
+                sectionFetchedAtMs = now
+            }
             list
         }.getOrElse { cachedSections }
     }
 
-    /**
-     * 抓取縣市路外停車場基本資料 + 即時剩餘車位，依距離由近到遠排序
-     */
-    suspend fun fetchCityParkingLots(county: String, lat: Double, lng: Double, forceRefresh: Boolean = false): List<ParkingLot> = withContext(Dispatchers.IO) {
+    suspend fun fetchCityParkingLots(
+        county: String,
+        lat: Double,
+        lng: Double,
+        forceRefresh: Boolean = false
+    ): List<ParkingLot> = withContext(Dispatchers.IO) {
         val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "Hsinchu"
         val now = System.currentTimeMillis()
         parkingCache[cityCode]?.let { cached ->
@@ -144,7 +198,7 @@ class TdxClient(
         runCatching {
             val availMap = mutableMapOf<String, Pair<Int, Int>>()
             if (availRaw != null) {
-                val avArr = JSONObject(availRaw).optJSONArray("ParkingAvailabilities") ?: JSONArray()
+                val avArr = extractArray(availRaw, "ParkingAvailabilities")
                 for (i in 0 until avArr.length()) {
                     val o = avArr.getJSONObject(i)
                     val id = o.optString("CarParkID")
@@ -154,7 +208,7 @@ class TdxClient(
                 }
             }
 
-            val cpArr = JSONObject(infoRaw).optJSONArray("CarParks") ?: JSONArray()
+            val cpArr = extractArray(infoRaw, "CarParks")
             val list = mutableListOf<ParkingLot>()
             for (i in 0 until cpArr.length()) {
                 val o = cpArr.getJSONObject(i)

@@ -27,7 +27,6 @@ object TaiwanTownships {
         "金門縣" to "F-D0047-085"
     )
 
-    // TDX 縣市英文代碼（供路外停車場即時剩餘車位 API 使用）
     val tdxCityCodeByCounty: Map<String, String> = mapOf(
         "臺北市" to "Taipei",
         "新北市" to "NewTaipei",
