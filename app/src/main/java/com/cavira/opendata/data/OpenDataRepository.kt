@@ -161,8 +161,9 @@ class OpenDataRepository {
         val result = mutableListOf<RadioStation>()
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val name = obj.optString("name").ifBlank { continue }
-            val streamUrl = obj.optString("url", obj.optString("streamUrl")).ifBlank { continue }
+            val name = obj.optString("name")
+            val streamUrl = obj.optString("url", obj.optString("streamUrl"))
+            if (name.isBlank() || streamUrl.isBlank()) continue
             val freq = obj.optString("freq", obj.optString("freqOrTag", "線上清單"))
             val category = obj.optString("category", "外部清單")
             result.add(
