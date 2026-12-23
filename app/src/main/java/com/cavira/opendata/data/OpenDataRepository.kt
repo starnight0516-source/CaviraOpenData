@@ -63,7 +63,7 @@ class OpenDataRepository {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android) CaviraOpenData/4.2")
+                setRequestProperty("User-Agent", "CaviraOpenDataPro/6.2 (Android Automotive)")
             }
             if (conn.responseCode !in 200..299) {
                 conn.disconnect()
@@ -73,6 +73,34 @@ class OpenDataRepository {
             conn.disconnect()
             text
         }.getOrNull()
+    }
+
+    suspend fun searchPlacesOnline(query: String): List<PlaceSearchResult> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        val encoded = URLEncoder.encode(q, "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=8&countrycodes=tw&accept-language=zh-TW&q=$encoded"
+        val body = httpGet(url, timeoutMs = 8000) ?: return@withContext emptyList()
+        runCatching {
+            val arr = JSONArray(body)
+            val list = mutableListOf<PlaceSearchResult>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val displayName = obj.optString("display_name")
+                val lat = obj.optString("lat").toDoubleOrNull() ?: continue
+                val lng = obj.optString("lon").toDoubleOrNull() ?: continue
+                val shortName = obj.optString("name").ifBlank { displayName.substringBefore(",").trim() }
+                list.add(
+                    PlaceSearchResult(
+                        name = shortName,
+                        address = displayName,
+                        lat = lat,
+                        lng = lng
+                    )
+                )
+            }
+            list
+        }.getOrElse { emptyList() }
     }
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -94,7 +122,15 @@ class OpenDataRepository {
         return supported.firstOrNull { c.contains(it) || c.startsWith(it.take(2)) } ?: "新竹市"
     }
 
-    private fun fetchCwaObservation(apiKey: String, lat: Double, lng: Double): Triple<Int, String, String>? {
+    private data class CwaObsResult(
+        val tempC: Int,
+        val humidityPct: Int,
+        val windKmh: Int,
+        val weatherDesc: String,
+        val source: String
+    )
+
+    private fun fetchCwaObservation(apiKey: String, lat: Double, lng: Double): CwaObsResult? {
         val url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0003-001?Authorization=${URLEncoder.encode(apiKey, "UTF-8")}"
         val body = httpGet(url, timeoutMs = 10000) ?: return null
         return runCatching {
@@ -125,8 +161,11 @@ class OpenDataRepository {
             val stName = chosen.optString("StationName", "測站")
             val el = chosen.getJSONObject("WeatherElement")
             val temp = el.optString("AirTemperature", "21").toDoubleOrNull()?.roundToInt() ?: 21
+            val humidity = el.optString("RelativeHumidity", "65").toDoubleOrNull()?.roundToInt() ?: 65
+            val windMs = el.optString("WindSpeed", "2.0").toDoubleOrNull() ?: 2.0
+            val windKmh = (windMs * 3.6).roundToInt()
             val wx = el.optString("Weather", "多雲")
-            Triple(temp, wx, "中央氣象署 $stName 測站（${String.format(Locale.US, "%.1f", minDist)} km）")
+            CwaObsResult(temp, humidity, windKmh, wx, "中央氣象署 $stName 測站（${String.format(Locale.US, "%.1f", minDist)} km）")
         }.getOrNull()
     }
 
@@ -160,26 +199,60 @@ class OpenDataRepository {
         }.getOrNull()
     }
 
-    private fun fetchOpenMeteoFallback(lat: Double, lng: Double): Triple<Int, String, Int>? {
+    private fun weatherCodeToText(code: Int): String = when (code) {
+        0 -> "晴朗"
+        1, 2 -> "多雲時晴"
+        3 -> "陰天"
+        45, 48 -> "起霧"
+        51, 53, 55, 61, 63, 65 -> "有雨"
+        80, 81, 82 -> "陣雨"
+        95, 96, 99 -> "雷陣雨"
+        else -> "多雲"
+    }
+
+    private fun fetchOpenMeteoHourlyAndFallback(lat: Double, lng: Double): Pair<CwaObsResult, List<HourlyForecastItem>>? {
         val weatherUrl =
-            "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,precipitation_probability,weather_code&timezone=Asia%2FTaipei"
+            "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&forecast_days=2&timezone=Asia%2FTaipei"
         val body = httpGet(weatherUrl) ?: return null
         return runCatching {
-            val current = JSONObject(body).getJSONObject("current")
+            val obj = JSONObject(body)
+            val current = obj.getJSONObject("current")
             val temp = current.optDouble("temperature_2m", 21.0).roundToInt()
+            val hum = current.optInt("relative_humidity_2m", 65)
+            val wind = current.optDouble("wind_speed_10m", 8.0).roundToInt()
             val code = current.optInt("weather_code", 2)
-            val rainProb = current.optInt("precipitation_probability", 10)
-            val desc = when (code) {
-                0 -> "晴朗"
-                1, 2 -> "多雲時晴"
-                3 -> "陰天"
-                45, 48 -> "起霧"
-                51, 53, 55, 61, 63, 65 -> "有雨"
-                80, 81, 82 -> "陣雨"
-                95, 96, 99 -> "雷陣雨"
-                else -> "多雲"
+            val obs = CwaObsResult(temp, hum, wind, weatherCodeToText(code), "Open-Meteo")
+
+            val hourly = obj.getJSONObject("hourly")
+            val times = hourly.getJSONArray("time")
+            val temps = hourly.getJSONArray("temperature_2m")
+            val pops = hourly.getJSONArray("precipitation_probability")
+            val codes = hourly.getJSONArray("weather_code")
+
+            val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.TAIWAN).format(Date())
+            var startIdx = 0
+            for (i in 0 until times.length()) {
+                if (times.optString(i).startsWith(currentHourPrefix)) {
+                    startIdx = i
+                    break
+                }
             }
-            Triple(temp, desc, rainProb)
+            val list = mutableListOf<HourlyForecastItem>()
+            var idx = startIdx
+            while (idx < times.length() && list.size < 6) {
+                val rawTime = times.optString(idx)
+                val hhmm = if (rawTime.length >= 16) rawTime.substring(11, 16) else rawTime
+                list.add(
+                    HourlyForecastItem(
+                        timeLabel = if (list.isEmpty()) "現在" else hhmm,
+                        tempC = temps.optDouble(idx, temp.toDouble()).roundToInt(),
+                        weatherDesc = weatherCodeToText(codes.optInt(idx, 2)),
+                        rainProb = pops.optInt(idx, 10)
+                    )
+                )
+                idx += 3
+            }
+            Pair(obs, list)
         }.getOrNull()
     }
 
@@ -217,7 +290,7 @@ class OpenDataRepository {
             val isUp = diff >= 0.0
             val sign = if (isUp) "+" else ""
             val priceStr = if (price >= 1000) String.format(Locale.US, "%,.0f", price) else String.format(Locale.US, "%.2f", price)
-            val diffStr = if (kotlin.math.abs(diff) >= 10) String.format(Locale.US, "%s%.1f", sign, diff) else String.format(Locale.US, "%s%.2f", sign, diff)
+            val diffStr = if (abs(diff) >= 10) String.format(Locale.US, "%s%.1f", sign, diff) else String.format(Locale.US, "%s%.2f", sign, diff)
             FinanceItem(displaySymbol, displayName, priceStr, diffStr, isUp)
         }.getOrNull()
     }
@@ -229,18 +302,29 @@ class OpenDataRepository {
         lng: Double = 120.9675,
         cwaApiKey: String = DEFAULT_CWA_KEY
     ): DashboardState = withContext(Dispatchers.IO) {
-        val now = SimpleDateFormat("HH:mm:ss", Locale.TAIWAN).format(Date())
+        val now = SimpleDateFormat("HH:mm", Locale.TAIWAN).format(Date())
 
         val activeKey = cwaApiKey.trim().ifBlank { DEFAULT_CWA_KEY }
         val cwaObs = fetchCwaObservation(activeKey, lat, lng)
         val cwaFcst = fetchCwaForecast36h(activeKey, county)
-        val fallbackWeather = if (cwaObs == null) fetchOpenMeteoFallback(lat, lng) else null
+        val omPair = fetchOpenMeteoHourlyAndFallback(lat, lng)
 
-        val tempC = cwaObs?.first ?: fallbackWeather?.first ?: 21
-        val weatherDesc = cwaObs?.second ?: fallbackWeather?.second ?: "多雲"
-        val rainProb = cwaFcst?.first ?: fallbackWeather?.third ?: 10
-        val weatherSource = cwaObs?.third ?: "Open-Meteo（CWA 連線失敗備援）"
+        val tempC = cwaObs?.tempC ?: omPair?.first?.tempC ?: 21
+        val humidityPct = cwaObs?.humidityPct ?: omPair?.first?.humidityPct ?: 65
+        val windKmh = cwaObs?.windKmh ?: omPair?.first?.windKmh ?: 8
+        val weatherDesc = cwaObs?.weatherDesc ?: omPair?.first?.weatherDesc ?: "多雲"
+        val rainProb = cwaFcst?.first ?: omPair?.second?.firstOrNull()?.rainProb ?: 10
+        val weatherSource = cwaObs?.source ?: "Open-Meteo（CWA 連線失敗備援）"
         val forecastSummary = cwaFcst?.second ?: "${tempC}°C ${weatherDesc}・降雨機率 ${rainProb}%"
+
+        val fallbackHourly = listOf(
+            HourlyForecastItem("現在", tempC, weatherDesc, rainProb),
+            HourlyForecastItem("+3h", tempC - 1, weatherDesc, rainProb),
+            HourlyForecastItem("+6h", tempC - 2, "多雲", 10),
+            HourlyForecastItem("+9h", tempC - 2, "多雲", 10),
+            HourlyForecastItem("+12h", tempC - 1, "多雲時晴", 10)
+        )
+        val hourlyList = omPair?.second?.takeIf { it.isNotEmpty() } ?: fallbackHourly
 
         val liveAqi = fetchLivePm25Aqi(lat, lng)
         val liveFx = fetchLiveExchangeRates()
@@ -257,13 +341,13 @@ class OpenDataRepository {
             fetchYahooQuote(sym, name, dSym)
         }
 
-        val isConnected = (cwaObs != null || fallbackWeather != null || liveAqi != null || liveFx != null || liveFinance.isNotEmpty())
+        val isConnected = (cwaObs != null || omPair != null || liveAqi != null || liveFx != null || liveFinance.isNotEmpty())
 
         val aqiVal = liveAqi?.first ?: 42
         val aqiLabel = when {
             aqiVal <= 50 -> "良好"
             aqiVal <= 100 -> "普通"
-            aqiVal <= 150 -> "對敏感族群不健康"
+            aqiVal <= 150 -> "敏感注意"
             else -> "不良"
         }
 
@@ -281,6 +365,8 @@ class OpenDataRepository {
                 district = district,
                 county = normalizeCountyName(county),
                 tempC = tempC,
+                humidityPct = humidityPct,
+                windKmh = windKmh,
                 weatherDesc = weatherDesc,
                 rainProb = rainProb,
                 aqi = aqiVal,
@@ -289,40 +375,29 @@ class OpenDataRepository {
                 uvIndex = if (rainProb >= 50) "低量級" else "中量級",
                 weatherSource = weatherSource,
                 forecastSummary = forecastSummary,
+                hourlyForecasts = hourlyList,
                 fuel95 = "32.7",
                 usdRate = liveFx?.first ?: "32.50",
                 jpyRate = liveFx?.second ?: "0.208",
                 trashTime = "今晚 19:15 清運"
             ),
             alerts = listOf(
-                TrafficAlert(
-                    road = "國道 1 號",
-                    section = "北上 85K 湖口段",
-                    status = "車多壅塞",
-                    speedKmh = 42,
-                    detail = "國道一號北上 85 公里湖口路段有事故排除中，回堵約 3 公里，建議改走台 1 線。",
-                    isSevere = true
-                ),
-                TrafficAlert(
-                    road = "國道 3 號",
-                    section = "南下 79K 關西段",
-                    status = "順暢",
-                    speedKmh = 96,
-                    detail = "國道三號關西路段車流順暢，平均時速 96 公里。",
-                    isSevere = false
-                )
+                TrafficAlert("國道 1 號", "北上 85K 湖口段", "車多壅塞", 42, "北上 85K 湖口路段事故排除中，回堵約 3 公里，建議改走台 1 線。", true, "事故"),
+                TrafficAlert("國道 1 號", "南下 92K 竹北段", "施工封閉", 58, "南下 92K 竹北路段外側車道施工，請提前變換車道。", true, "施工"),
+                TrafficAlert("國道 3 號", "南下 79K 關西段", "順暢", 96, "關西路段車流順暢，雙向行車正常。", false, "高快速"),
+                TrafficAlert("台 68 線", "東向 12K 新竹一", "順暢", 78, "快速道路車流正常，無異常回堵。", false, "高快速")
             ),
             chargers = listOf(
-                ChargerStation("國道湖口服務區 (北向)", "CCS1 4/6・CCS2 2/4", 6, 10, 2.5, 180, "$9.5/度", 24.8726, 121.0315),
-                ChargerStation("竹北喜來登超充站", "CCS1 2/2・CCS2 1/2", 3, 4, 3.5, 120, "$8.8/度", 24.8211, 121.0229),
-                ChargerStation("新竹大遠百地下充電站", "CCS1 1/2・TPC 1/2", 2, 4, 1.9, 60, "$7.5/度", 24.8016, 120.9648),
-                ChargerStation("新竹科學園區科技生活館", "CCS1 2/4・CCS2 2/2", 4, 6, 6.2, 180, "$9.0/度", 24.7819, 121.0063)
+                ChargerStation("國道湖口服務區 (北向)", "EVOASIS", "新竹縣湖口鄉", "CCS1 4/6・CCS2 2/4", 6, 10, 2.5, 180, "$9.5/度", 24.8726, 121.0315),
+                ChargerStation("竹北喜來登超充站", "U-POWER", "新竹縣竹北市光明六路", "CCS1 2/2・CCS2 1/2", 3, 4, 3.5, 360, "$8.8/度", 24.8211, 121.0229),
+                ChargerStation("新竹大遠百地下充電站", "iCharging", "新竹市西大路", "CCS1 1/2・CCS2 1/2", 2, 4, 1.9, 60, "$7.5/度", 24.8016, 120.9648),
+                ChargerStation("新竹科學園區科技生活館", "TAIL", "新竹市東區工業東二路", "CCS1 0/4・CCS2 0/2", 0, 6, 6.2, 180, "$9.0/度", 24.7819, 121.0063)
             ),
             parkingLots = listOf(
-                ParkingLot("新竹市文化局地下停車場", 248, 350, "$30/hr", 0.8, 24.8152, 120.9693),
-                ParkingLot("府後地下停車場", 42, 180, "$40/hr", 1.2, 24.8078, 120.9698),
-                ParkingLot("新竹火車站前廣場", 0, 120, "$50/hr", 1.6, 24.8019, 120.9716),
-                ParkingLot("巨城購物中心停車場", 186, 1200, "$60/hr", 2.1, 24.8099, 120.9749)
+                ParkingLot("新竹市文化局地下停車場", "新竹市東大路二段", 248, 350, "$30/hr", 0.8, 24.8152, 120.9693),
+                ParkingLot("府後地下停車場", "新竹市府後街", 42, 180, "$40/hr", 1.2, 24.8078, 120.9698),
+                ParkingLot("新竹火車站前廣場", "新竹市中華路二段", 0, 120, "$50/hr", 1.6, 24.8019, 120.9716),
+                ParkingLot("巨城購物中心停車場", "新竹市中央路", 186, 1200, "$60/hr", 2.1, 24.8099, 120.9749)
             ),
             travelTimes = listOf(
                 TravelTimeItem("台北 ⇄ 新竹", 52, "順暢"),
@@ -338,20 +413,10 @@ class OpenDataRepository {
             ),
             financeItems = if (liveFinance.isNotEmpty()) liveFinance else fallbackFinance,
             lifeItems = listOf(
-                LifeEventItem(
-                    "即時氣象",
-                    "$district・$weatherSource",
-                    forecastSummary,
-                    if (cwaObs != null) "CWA" else "LIVE"
-                ),
-                LifeEventItem(
-                    "匯率速報",
-                    "今日美金／日圓即時參考匯率",
-                    "USD ${liveFx?.first ?: "32.50"}・JPY ${liveFx?.second ?: "0.208"}",
-                    if (liveFx != null) "LIVE" else "離線"
-                ),
+                LifeEventItem("匯率速報", "今日美金／日圓即時參考匯率", "USD ${liveFx?.first ?: "32.50"}・JPY ${liveFx?.second ?: "0.208"}", if (liveFx != null) "LIVE" else "離線"),
                 LifeEventItem("空氣品質", "即時 AQI $aqiVal ($aqiLabel)", "PM2.5：${liveAqi?.second ?: 8} μg/m³", "環境"),
-                LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給")
+                LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給"),
+                LifeEventItem("露營區", "五峰 / 尖石高海拔露營場", "假日仍有營位・出發前留意低溫", "戶外")
             ),
             radioStations = builtInStations,
             lastUpdated = now,
@@ -391,16 +456,7 @@ class OpenDataRepository {
             if (name.isBlank() || streamUrl.isBlank()) continue
             val freq = obj.optString("freq", obj.optString("freqOrTag", "線上清單"))
             val category = obj.optString("category", "外部清單")
-            result.add(
-                RadioStation(
-                    id = "ext_$i",
-                    name = name,
-                    freqOrTag = freq,
-                    category = category,
-                    streamUrl = streamUrl,
-                    isExternal = true
-                )
-            )
+            result.add(RadioStation("ext_$i", name, freq, category, streamUrl, true))
         }
         return result
     }
@@ -418,16 +474,7 @@ class OpenDataRepository {
                 pendingName = line.substringAfterLast(",").trim()
             } else if (line.startsWith("http://") || line.startsWith("https://")) {
                 val stationName = pendingName.ifBlank { "電台 #${result.size + 1}" }
-                result.add(
-                    RadioStation(
-                        id = "m3u_$idx",
-                        name = stationName,
-                        freqOrTag = "M3U",
-                        category = pendingGroup,
-                        streamUrl = line,
-                        isExternal = true
-                    )
-                )
+                result.add(RadioStation("m3u_$idx", stationName, "M3U", pendingGroup, line, true))
                 pendingName = ""
             }
         }

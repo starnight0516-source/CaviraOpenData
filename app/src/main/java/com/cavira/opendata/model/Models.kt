@@ -1,7 +1,16 @@
 package com.cavira.opendata.model
 
+data class PlaceSearchResult(
+    val name: String,
+    val address: String,
+    val lat: Double,
+    val lng: Double
+)
+
 data class ChargerStation(
     val name: String,
+    val operator: String,
+    val address: String,
     val connectorInfo: String,
     val available: Int,
     val total: Int,
@@ -14,6 +23,7 @@ data class ChargerStation(
 
 data class ParkingLot(
     val name: String,
+    val address: String,
     val available: Int,
     val total: Int,
     val feePerHour: String,
@@ -28,7 +38,8 @@ data class TrafficAlert(
     val status: String,
     val speedKmh: Int,
     val detail: String,
-    val isSevere: Boolean
+    val isSevere: Boolean,
+    val type: String = "事故"
 )
 
 data class TravelTimeItem(
@@ -54,6 +65,13 @@ data class FinanceItem(
     val isUp: Boolean
 )
 
+data class HourlyForecastItem(
+    val timeLabel: String,
+    val tempC: Int,
+    val weatherDesc: String,
+    val rainProb: Int
+)
+
 data class LifeEventItem(
     val category: String,
     val title: String,
@@ -74,6 +92,8 @@ data class EnvironmentStatus(
     val district: String,
     val county: String,
     val tempC: Int,
+    val humidityPct: Int,
+    val windKmh: Int,
     val weatherDesc: String,
     val rainProb: Int,
     val aqi: Int,
@@ -82,6 +102,7 @@ data class EnvironmentStatus(
     val uvIndex: String,
     val weatherSource: String,
     val forecastSummary: String,
+    val hourlyForecasts: List<HourlyForecastItem>,
     val fuel95: String,
     val usdRate: String,
     val jpyRate: String,

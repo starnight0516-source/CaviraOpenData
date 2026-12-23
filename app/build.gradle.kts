@@ -12,8 +12,8 @@ android {
         applicationId = "com.cavira.opendata"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "4.2.0-Pro-CWA"
+        versionCode = 14
+        versionName = "6.2.0-Pro-SplitNav"
     }
 
     buildFeatures {
