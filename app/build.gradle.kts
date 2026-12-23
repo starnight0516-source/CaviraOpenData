@@ -12,8 +12,8 @@ android {
         applicationId = "com.cavira.opendata"
         minSdk = 28
         targetSdk = 35
-        versionCode = 17
-        versionName = "6.5.0-Pro-TDX-Live"
+        versionCode = 18
+        versionName = "6.6.0-Pro-SmartCache-Parking"
     }
 
     buildFeatures {

@@ -29,14 +29,14 @@ data class ParkingLot(
     val feePerHour: String,
     val distanceKm: Double,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val isLive: Boolean = false
 )
 
-// 1968 / 導航王風格雙向車速路段模型
 data class RoadSection1968(
     val roadName: String,
-    val roadGroup: String,     // "國道" | "省道" | "縣市"
-    val subGroup: String,      // 例："國1"、"國3"、"台68"、"新竹縣"、"新竹市"
+    val roadGroup: String,
+    val subGroup: String,
     val sectionName: String,
     val kmRange: String,
     val northSpeed: Int,
@@ -53,7 +53,7 @@ data class TravelTimeItem(
 data class CctvFeed(
     val id: String,
     val title: String,
-    val category: String,      // "國道" | "省道" | "縣市"
+    val category: String,
     val subGroup: String,
     val location: String,
     val speedText: String,

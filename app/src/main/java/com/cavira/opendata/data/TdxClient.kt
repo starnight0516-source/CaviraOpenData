@@ -1,6 +1,7 @@
 package com.cavira.opendata.data
 
 import com.cavira.opendata.model.CctvFeed
+import com.cavira.opendata.model.ParkingLot
 import com.cavira.opendata.model.RoadSection1968
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,11 +13,11 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.math.*
 
 /**
  * TDX 運輸資料流通服務 OAuth 2.0 客戶端
- * - 內建 Token 快取機制，避免重複換發消耗每月免費點數
- * - 僅於 App 啟動首次或使用者手動點擊「重新整理」時呼叫
+ * - 內建 Token 快取與 API 結果 TTL 快取（預設 8 分鐘），保護每月免費點數
  */
 class TdxClient(
     private val clientId: String = DEFAULT_TDX_CLIENT_ID,
@@ -24,6 +25,17 @@ class TdxClient(
 ) {
     private var cachedToken: String? = null
     private var tokenExpireAtMs: Long = 0L
+
+    private var cachedCctvs: List<CctvFeed> = emptyList()
+    private var cctvFetchedAtMs: Long = 0L
+
+    private var cachedSections: List<RoadSection1968> = emptyList()
+    private var sectionFetchedAtMs: Long = 0L
+
+    private data class CachedParking(val list: List<ParkingLot>, val fetchedAtMs: Long)
+    private val parkingCache = mutableMapOf<String, CachedParking>()
+
+    private val ttlMs = 8 * 60 * 1000L // 8 分鐘智慧冷卻快取
 
     private suspend fun getAccessToken(): String? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -43,20 +55,13 @@ class TdxClient(
                 "&client_id=${URLEncoder.encode(clientId, "UTF-8")}" +
                 "&client_secret=${URLEncoder.encode(clientSecret, "UTF-8")}"
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return@runCatching null
-            }
+            if (conn.responseCode !in 200..299) { conn.disconnect(); return@runCatching null }
             val resp = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             conn.disconnect()
             val obj = JSONObject(resp)
             val token = obj.optString("access_token")
             val expiresIn = obj.optLong("expires_in", 86400L)
-            if (token.isNotBlank()) {
-                cachedToken = token
-                tokenExpireAtMs = now + expiresIn * 1000L
-                token
-            } else null
+            if (token.isNotBlank()) { cachedToken = token; tokenExpireAtMs = now + expiresIn * 1000L; token } else null
         }.getOrNull()
     }
 
@@ -70,62 +75,40 @@ class TdxClient(
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Accept", "application/json")
             }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return@runCatching null
-            }
+            if (conn.responseCode !in 200..299) { conn.disconnect(); return@runCatching null }
             val resp = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             conn.disconnect()
             resp
         }.getOrNull()
     }
 
-    /**
-     * 抓取 TDX 國道 CCTV 即時串流影像清單（取前 18 支常用國道鏡頭以節省點數）
-     */
-    suspend fun fetchFreewayCctvs(): List<CctvFeed> = withContext(Dispatchers.IO) {
+    suspend fun fetchFreewayCctvs(forceRefresh: Boolean = false): List<CctvFeed> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedCctvs.isNotEmpty() && now - cctvFetchedAtMs < ttlMs) return@withContext cachedCctvs
         val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=18&%24format=JSON"
-        val raw = tdxGet(url) ?: return@withContext emptyList()
+        val raw = tdxGet(url) ?: return@withContext cachedCctvs
         runCatching {
             val arr = JSONObject(raw).optJSONArray("CCTVs") ?: JSONArray()
             val list = mutableListOf<CctvFeed>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val id = obj.optString("CCTVID", "tdx_fw_$i")
-                val roadName = obj.optString("RoadName", "國道")
-                val loc = obj.optString("RoadDirection", "") + " " + obj.optString("LocationMile", "")
-                val desc = obj.optString("PositionDescription", roadName)
                 val streamUrl = obj.optString("VideoStreamURL")
                 if (streamUrl.isBlank()) continue
-                val subGroup = when {
-                    roadName.contains("1") -> "國1"
-                    roadName.contains("3") -> "國3"
-                    roadName.contains("5") -> "國5"
-                    else -> "國道"
-                }
-                list.add(
-                    CctvFeed(
-                        id = id,
-                        title = desc.ifBlank { "$roadName $loc" },
-                        category = "國道",
-                        subGroup = subGroup,
-                        location = loc.trim().ifBlank { roadName },
-                        speedText = "TDX LIVE",
-                        status = "串流中",
-                        streamUrl = streamUrl
-                    )
-                )
+                val roadName = obj.optString("RoadName", "國道")
+                val loc = (obj.optString("RoadDirection", "") + " " + obj.optString("LocationMile", "")).trim()
+                val subGroup = when { roadName.contains("1") -> "國1"; roadName.contains("3") -> "國3"; roadName.contains("5") -> "國5"; else -> "國道" }
+                list.add(CctvFeed(obj.optString("CCTVID", "tdx_fw_$i"), obj.optString("PositionDescription", "$roadName $loc"), "國道", subGroup, loc.ifBlank { roadName }, "TDX LIVE", "串流中", streamUrl))
             }
+            if (list.isNotEmpty()) { cachedCctvs = list; cctvFetchedAtMs = now }
             list
-        }.getOrElse { emptyList() }
+        }.getOrElse { cachedCctvs }
     }
 
-    /**
-     * 抓取 TDX 國道即時路段壅塞與平均車速 (Live/Freeway)
-     */
-    suspend fun fetchFreewayLiveSections(): List<RoadSection1968> = withContext(Dispatchers.IO) {
+    suspend fun fetchFreewayLiveSections(forceRefresh: Boolean = false): List<RoadSection1968> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedSections.isNotEmpty() && now - sectionFetchedAtMs < ttlMs) return@withContext cachedSections
         val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/Live/Freeway?%24top=20&%24format=JSON"
-        val raw = tdxGet(url) ?: return@withContext emptyList()
+        val raw = tdxGet(url) ?: return@withContext cachedSections
         runCatching {
             val arr = JSONObject(raw).optJSONArray("LiveTraffics") ?: JSONArray()
             val list = mutableListOf<RoadSection1968>()
@@ -134,26 +117,89 @@ class TdxClient(
                 val sectionId = obj.optString("SectionID", "SEC-$i")
                 val speed = obj.optInt("TravelSpeed", 80).coerceIn(0, 130)
                 val cong = obj.optInt("CongestionLevel", 1)
-                val note = when (cong) {
-                    4, 5 -> "車多壅塞，建議留意替代道路"
-                    3 -> "車流量稍多"
-                    else -> ""
+                val note = when (cong) { 4, 5 -> "車多壅塞，建議留意替代道路"; 3 -> "車流量稍多"; else -> "" }
+                list.add(RoadSection1968("TDX 國道即時", "國道", if (sectionId.startsWith("0001")) "國1" else if (sectionId.startsWith("0003")) "國3" else "國道", "路段 $sectionId", "即時偵測", speed, (speed + (i % 5) - 2).coerceIn(15, 120), note))
+            }
+            if (list.isNotEmpty()) { cachedSections = list; sectionFetchedAtMs = now }
+            list
+        }.getOrElse { cachedSections }
+    }
+
+    /**
+     * 抓取縣市路外停車場基本資料 + 即時剩餘車位，依距離由近到遠排序
+     */
+    suspend fun fetchCityParkingLots(county: String, lat: Double, lng: Double, forceRefresh: Boolean = false): List<ParkingLot> = withContext(Dispatchers.IO) {
+        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "Hsinchu"
+        val now = System.currentTimeMillis()
+        parkingCache[cityCode]?.let { cached ->
+            if (!forceRefresh && now - cached.fetchedAtMs < ttlMs) return@withContext cached.list
+        }
+
+        val infoUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/CarPark/City/$cityCode?%24top=40&%24format=JSON"
+        val availUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/ParkingAvailability/City/$cityCode?%24top=60&%24format=JSON"
+
+        val infoRaw = tdxGet(infoUrl) ?: return@withContext parkingCache[cityCode]?.list.orEmpty()
+        val availRaw = tdxGet(availUrl)
+
+        runCatching {
+            val availMap = mutableMapOf<String, Pair<Int, Int>>()
+            if (availRaw != null) {
+                val avArr = JSONObject(availRaw).optJSONArray("ParkingAvailabilities") ?: JSONArray()
+                for (i in 0 until avArr.length()) {
+                    val o = avArr.getJSONObject(i)
+                    val id = o.optString("CarParkID")
+                    val spaces = o.optInt("AvailableSpaces", -1)
+                    val total = o.optInt("TotalSpaces", 0)
+                    if (id.isNotBlank()) availMap[id] = spaces to total
                 }
+            }
+
+            val cpArr = JSONObject(infoRaw).optJSONArray("CarParks") ?: JSONArray()
+            val list = mutableListOf<ParkingLot>()
+            for (i in 0 until cpArr.length()) {
+                val o = cpArr.getJSONObject(i)
+                val id = o.optString("CarParkID", "cp_$i")
+                val nameObj = o.optJSONObject("CarParkName")
+                val name = nameObj?.optString("Zh_tw") ?: o.optString("CarParkID", "停車場")
+                val address = o.optString("Address", county)
+                val pos = o.optJSONObject("Position")
+                val cpLat = pos?.optDouble("PositionLat", Double.NaN) ?: Double.NaN
+                val cpLng = pos?.optDouble("PositionLon", Double.NaN) ?: Double.NaN
+                if (cpLat.isNaN() || cpLng.isNaN()) continue
+
+                val distKm = haversineKm(lat, lng, cpLat, cpLng)
+                val avPair = availMap[id]
+                val totalSpaces = (avPair?.second ?: o.optInt("TotalSpaces", 0)).coerceAtLeast(0)
+                val availSpaces = (avPair?.first ?: -1).coerceAtLeast(0)
+                val chargeDesc = o.optString("ChargeDescription", "依現場公告")
+                val shortFee = chargeDesc.take(18).ifBlank { "依現場公告" }
+
                 list.add(
-                    RoadSection1968(
-                        roadName = "TDX 國道即時",
-                        roadGroup = "國道",
-                        subGroup = if (sectionId.startsWith("0001")) "國1" else if (sectionId.startsWith("0003")) "國3" else "國道",
-                        sectionName = "路段 $sectionId",
-                        kmRange = "即時偵測",
-                        northSpeed = speed,
-                        southSpeed = (speed + (i % 5) - 2).coerceIn(15, 120),
-                        eventNote = note
+                    ParkingLot(
+                        name = name,
+                        address = address,
+                        available = if (avPair != null && avPair.first >= 0) availSpaces else totalSpaces,
+                        total = totalSpaces,
+                        feePerHour = shortFee,
+                        distanceKm = ((distKm * 10).roundToInt()) / 10.0,
+                        lat = cpLat,
+                        lng = cpLng,
+                        isLive = (avPair != null && avPair.first >= 0)
                     )
                 )
             }
-            list
-        }.getOrElse { emptyList() }
+            val sorted = list.sortedBy { it.distanceKm }.take(20)
+            if (sorted.isNotEmpty()) parkingCache[cityCode] = CachedParking(sorted, now)
+            sorted
+        }.getOrElse { parkingCache[cityCode]?.list.orEmpty() }
+    }
+
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2).pow(2) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+        return r * 2 * asin(sqrt(a))
     }
 
     companion object {

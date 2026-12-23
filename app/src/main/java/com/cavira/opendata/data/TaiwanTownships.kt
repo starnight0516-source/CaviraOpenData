@@ -1,9 +1,5 @@
 package com.cavira.opendata.data
 
-/**
- * 台灣 22 縣市與各鄉鎮市區對應資料表
- * 以及 CWA 鄉鎮天氣預報 3天逐3小時 API 代碼 (F-D0047-xxx)
- */
 object TaiwanTownships {
 
     val cwa3DayDatasetIdByCounty: Map<String, String> = mapOf(
@@ -29,6 +25,32 @@ object TaiwanTownships {
         "臺南市" to "F-D0047-077",
         "連江縣" to "F-D0047-081",
         "金門縣" to "F-D0047-085"
+    )
+
+    // TDX 縣市英文代碼（供路外停車場即時剩餘車位 API 使用）
+    val tdxCityCodeByCounty: Map<String, String> = mapOf(
+        "臺北市" to "Taipei",
+        "新北市" to "NewTaipei",
+        "基隆市" to "Keelung",
+        "桃園市" to "Taoyuan",
+        "新竹市" to "Hsinchu",
+        "新竹縣" to "HsinchuCounty",
+        "苗栗縣" to "MiaoliCounty",
+        "臺中市" to "Taichung",
+        "彰化縣" to "ChanghuaCounty",
+        "南投縣" to "NantouCounty",
+        "雲林縣" to "YunlinCounty",
+        "嘉義市" to "Chiayi",
+        "嘉義縣" to "ChiayiCounty",
+        "臺南市" to "Tainan",
+        "高雄市" to "Kaohsiung",
+        "屏東縣" to "PingtungCounty",
+        "宜蘭縣" to "YilanCounty",
+        "花蓮縣" to "HualienCounty",
+        "臺東縣" to "TaitungCounty",
+        "澎湖縣" to "PenghuCounty",
+        "金門縣" to "KinmenCounty",
+        "連江縣" to "LienchiangCounty"
     )
 
     val countyCoords: Map<String, Pair<Double, Double>> = mapOf(

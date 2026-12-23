@@ -96,49 +96,42 @@ class OpenDataRepository {
         CctvFeed("txg_twblvd", "台中 台灣大道", "縣市", "臺中市", "台中市・朝馬段", "36 km/h", "車多", "https://twipcam.com/cam/taichung-blvd")
     )
 
+    private val fallbackParkingLots: List<ParkingLot> = listOf(
+        ParkingLot("新竹市文化局地下停車場", "新竹市東大路二段", 248, 350, "$30/hr", 0.8, 24.8152, 120.9693, false),
+        ParkingLot("府後地下停車場", "新竹市府後街", 42, 180, "$40/hr", 1.2, 24.8078, 120.9698, false),
+        ParkingLot("新竹火車站前廣場", "新竹市中華路二段", 0, 120, "$50/hr", 1.6, 24.8019, 120.9716, false),
+        ParkingLot("巨城購物中心停車場", "新竹市中央路", 186, 1200, "$60/hr", 2.1, 24.8099, 120.9749, false)
+    )
+
     private fun httpGet(urlStr: String, timeoutMs: Int = 8000): String? {
         return runCatching {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "CaviraOpenDataPro/6.5 (Android Automotive)")
+                connectTimeout = timeoutMs; readTimeout = timeoutMs; requestMethod = "GET"
+                setRequestProperty("User-Agent", "CaviraOpenDataPro/6.6 (Android Automotive)")
             }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return null
-            }
+            if (conn.responseCode !in 200..299) { conn.disconnect(); return null }
             val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            conn.disconnect()
-            text
+            conn.disconnect(); text
         }.getOrNull()
     }
 
     suspend fun searchPlacesOnline(query: String): List<PlaceSearchResult> = withContext(Dispatchers.IO) {
-        val q = query.trim()
-        if (q.isEmpty()) return@withContext emptyList()
-        val encoded = URLEncoder.encode(q, "UTF-8")
-        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=8&countrycodes=tw&accept-language=zh-TW&q=$encoded"
+        val q = query.trim(); if (q.isEmpty()) return@withContext emptyList()
+        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=8&countrycodes=tw&accept-language=zh-TW&q=${URLEncoder.encode(q, "UTF-8")}"
         val body = httpGet(url, timeoutMs = 8000) ?: return@withContext emptyList()
         runCatching {
-            val arr = JSONArray(body)
-            val list = mutableListOf<PlaceSearchResult>()
+            val arr = JSONArray(body); val list = mutableListOf<PlaceSearchResult>()
             for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val displayName = obj.optString("display_name")
-                val lat = obj.optString("lat").toDoubleOrNull() ?: continue
-                val lng = obj.optString("lon").toDoubleOrNull() ?: continue
-                val shortName = obj.optString("name").ifBlank { displayName.substringBefore(",").trim() }
-                list.add(PlaceSearchResult(shortName, displayName, lat, lng))
+                val obj = arr.getJSONObject(i); val displayName = obj.optString("display_name")
+                val lat = obj.optString("lat").toDoubleOrNull() ?: continue; val lng = obj.optString("lon").toDoubleOrNull() ?: continue
+                list.add(PlaceSearchResult(obj.optString("name").ifBlank { displayName.substringBefore(",").trim() }, displayName, lat, lng))
             }
             list
         }.getOrElse { emptyList() }
     }
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val r = 6371.0
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
+        val r = 6371.0; val dLat = Math.toRadians(lat2 - lat1); val dLon = Math.toRadians(lon2 - lon1)
         val a = sin(dLat / 2).pow(2) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
         return r * 2 * asin(sqrt(a))
     }
@@ -151,26 +144,17 @@ class OpenDataRepository {
     private data class CwaObsResult(val tempC: Int, val humidityPct: Int, val windKmh: Int, val weatherDesc: String, val source: String)
 
     private fun fetchCwaTownship3Day(apiKey: String, county: String, township: String): Pair<List<HourlyForecastItem>, String>? {
-        val normalizedCounty = normalizeCountyName(county)
-        val datasetId = TaiwanTownships.cwa3DayDatasetIdByCounty[normalizedCounty] ?: return null
-        val encodedLoc = URLEncoder.encode(township, "UTF-8")
-        val url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/$datasetId?Authorization=${URLEncoder.encode(apiKey, "UTF-8")}&LocationName=$encodedLoc"
+        val normCounty = normalizeCountyName(county)
+        val datasetId = TaiwanTownships.cwa3DayDatasetIdByCounty[normCounty] ?: return null
+        val url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/$datasetId?Authorization=${URLEncoder.encode(apiKey, "UTF-8")}&LocationName=${URLEncoder.encode(township, "UTF-8")}"
         val body = httpGet(url, timeoutMs = 10000) ?: return null
         return runCatching {
             val root = JSONObject(body).getJSONObject("records")
             val locsArr = root.optJSONArray("Locations") ?: root.optJSONArray("locations") ?: return null
-            if (locsArr.length() == 0) return null
-            val firstGroup = locsArr.getJSONObject(0)
-            val locArr = firstGroup.optJSONArray("Location") ?: firstGroup.optJSONArray("location") ?: return null
-            if (locArr.length() == 0) return null
+            val locArr = locsArr.getJSONObject(0).optJSONArray("Location") ?: locsArr.getJSONObject(0).optJSONArray("location") ?: return null
             val locObj = locArr.getJSONObject(0)
             val elements = locObj.optJSONArray("WeatherElement") ?: locObj.optJSONArray("weatherElement") ?: return null
-
-            var temps: JSONArray? = null
-            var wxs: JSONArray? = null
-            var pops: JSONArray? = null
-            var summaryDesc = ""
-
+            var temps: JSONArray? = null; var wxs: JSONArray? = null; var pops: JSONArray? = null; var summaryDesc = ""
             for (i in 0 until elements.length()) {
                 val el = elements.getJSONObject(i)
                 val name = el.optString("ElementName", el.optString("elementName"))
@@ -179,34 +163,16 @@ class OpenDataRepository {
                     "溫度", "T" -> temps = timeArr
                     "天氣現象", "Wx" -> wxs = timeArr
                     "3小時降雨機率", "PoP6h", "PoP" -> pops = timeArr
-                    "天氣預報綜合描述", "WeatherDescription" -> {
-                        if (timeArr.length() > 0) {
-                            val ev = timeArr.getJSONObject(0).optJSONArray("ElementValue")
-                            summaryDesc = ev?.getJSONObject(0)?.optString("WeatherDescription", "") ?: ""
-                        }
-                    }
+                    "天氣預報綜合描述", "WeatherDescription" -> if (timeArr.length() > 0) summaryDesc = timeArr.getJSONObject(0).optJSONArray("ElementValue")?.getJSONObject(0)?.optString("WeatherDescription", "") ?: ""
                 }
             }
-
             val items = mutableListOf<HourlyForecastItem>()
-            val count = minOf(6, temps?.length() ?: 0)
-            for (i in 0 until count) {
-                val tObj = temps!!.getJSONObject(i)
-                val rawTime = tObj.optString("DataTime", tObj.optString("startTime", ""))
-                val label = when {
-                    i == 0 -> "現在"
-                    rawTime.length >= 16 -> rawTime.substring(11, 16)
-                    else -> "+${i * 3}h"
-                }
-                val tempVal = tObj.optJSONArray("ElementValue")?.getJSONObject(0)?.optString("Temperature")?.toIntOrNull()
-                    ?: tObj.optJSONArray("elementValue")?.getJSONObject(0)?.optString("value")?.toIntOrNull()
-                    ?: 21
-                val wxText = wxs?.optJSONObject(i)?.optJSONArray("ElementValue")?.optJSONObject(0)?.optString("Weather", "多雲")
-                    ?: wxs?.optJSONObject(i)?.optJSONArray("elementValue")?.optJSONObject(0)?.optString("value", "多雲")
-                    ?: "多雲"
-                val popVal = pops?.optJSONObject(i)?.optJSONArray("ElementValue")?.optJSONObject(0)?.optString("ProbabilityOfPrecipitation")?.toIntOrNull()
-                    ?: pops?.optJSONObject(i)?.optJSONArray("elementValue")?.optJSONObject(0)?.optString("value")?.toIntOrNull()
-                    ?: 10
+            for (i in 0 until minOf(6, temps?.length() ?: 0)) {
+                val tObj = temps!!.getJSONObject(i); val rawTime = tObj.optString("DataTime", tObj.optString("startTime", ""))
+                val label = if (i == 0) "現在" else if (rawTime.length >= 16) rawTime.substring(11, 16) else "+${i * 3}h"
+                val tempVal = tObj.optJSONArray("ElementValue")?.getJSONObject(0)?.optString("Temperature")?.toIntOrNull() ?: 21
+                val wxText = wxs?.optJSONObject(i)?.optJSONArray("ElementValue")?.optJSONObject(0)?.optString("Weather", "多雲") ?: "多雲"
+                val popVal = pops?.optJSONObject(i)?.optJSONArray("ElementValue")?.optJSONObject(0)?.optString("ProbabilityOfPrecipitation")?.toIntOrNull() ?: 10
                 items.add(HourlyForecastItem(label, tempVal, wxText, popVal))
             }
             if (items.isEmpty()) return null
@@ -219,115 +185,51 @@ class OpenDataRepository {
         val body = httpGet(url, timeoutMs = 10000) ?: return null
         return runCatching {
             val stations = JSONObject(body).getJSONObject("records").getJSONArray("Station")
-            var bestStation: JSONObject? = null
-            var minDist = Double.MAX_VALUE
+            var bestStation: JSONObject? = null; var minDist = Double.MAX_VALUE
             for (i in 0 until stations.length()) {
-                val st = stations.getJSONObject(i)
-                val coords = st.getJSONObject("GeoInfo").optJSONArray("Coordinates") ?: continue
-                var stLat = Double.NaN
-                var stLng = Double.NaN
-                for (j in 0 until coords.length()) {
-                    val c = coords.getJSONObject(j)
-                    if (c.optString("CoordinateName") == "WGS84") {
-                        stLat = c.optDouble("StationLatitude", Double.NaN)
-                        stLng = c.optDouble("StationLongitude", Double.NaN)
-                        break
-                    }
-                }
+                val st = stations.getJSONObject(i); val coords = st.getJSONObject("GeoInfo").optJSONArray("Coordinates") ?: continue
+                var stLat = Double.NaN; var stLng = Double.NaN
+                for (j in 0 until coords.length()) { val c = coords.getJSONObject(j); if (c.optString("CoordinateName") == "WGS84") { stLat = c.optDouble("StationLatitude", Double.NaN); stLng = c.optDouble("StationLongitude", Double.NaN); break } }
                 if (stLat.isNaN() || stLng.isNaN()) continue
-                val d = haversineKm(lat, lng, stLat, stLng)
-                if (d < minDist) { minDist = d; bestStation = st }
+                val d = haversineKm(lat, lng, stLat, stLng); if (d < minDist) { minDist = d; bestStation = st }
             }
-            val chosen = bestStation ?: return null
-            val stName = chosen.optString("StationName", "測站")
-            val el = chosen.getJSONObject("WeatherElement")
-            val temp = el.optString("AirTemperature", "21").toDoubleOrNull()?.roundToInt() ?: 21
-            val humidity = el.optString("RelativeHumidity", "65").toDoubleOrNull()?.roundToInt() ?: 65
-            val windMs = el.optString("WindSpeed", "2.0").toDoubleOrNull() ?: 2.0
-            val windKmh = (windMs * 3.6).roundToInt()
-            val wx = el.optString("Weather", "多雲")
-            CwaObsResult(temp, humidity, windKmh, wx, "中央氣象署 $stName 測站（${String.format(Locale.US, "%.1f", minDist)} km）")
+            val chosen = bestStation ?: return null; val el = chosen.getJSONObject("WeatherElement")
+            CwaObsResult(el.optString("AirTemperature", "21").toDoubleOrNull()?.roundToInt() ?: 21, el.optString("RelativeHumidity", "65").toDoubleOrNull()?.roundToInt() ?: 65, ((el.optString("WindSpeed", "2.0").toDoubleOrNull() ?: 2.0) * 3.6).roundToInt(), el.optString("Weather", "多雲"), "中央氣象署 ${chosen.optString("StationName", "測站")}（${String.format(Locale.US, "%.1f", minDist)} km）")
         }.getOrNull()
     }
 
-    private fun weatherCodeToText(code: Int): String = when (code) {
-        0 -> "晴朗"
-        1, 2 -> "多雲時晴"
-        3 -> "陰天"
-        45, 48 -> "起霧"
-        51, 53, 55, 61, 63, 65 -> "有雨"
-        80, 81, 82 -> "陣雨"
-        95, 96, 99 -> "雷陣雨"
-        else -> "多雲"
-    }
+    private fun weatherCodeToText(code: Int): String = when (code) { 0 -> "晴朗"; 1, 2 -> "多雲時晴"; 3 -> "陰天"; 45, 48 -> "起霧"; 51, 53, 55, 61, 63, 65 -> "有雨"; 80, 81, 82 -> "陣雨"; 95, 96, 99 -> "雷陣雨"; else -> "多雲" }
 
     private fun fetchOpenMeteoHourlyAndFallback(lat: Double, lng: Double): Pair<CwaObsResult, List<HourlyForecastItem>>? {
-        val weatherUrl = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&forecast_days=2&timezone=Asia%2FTaipei"
-        val body = httpGet(weatherUrl) ?: return null
+        val body = httpGet("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&forecast_days=2&timezone=Asia%2FTaipei") ?: return null
         return runCatching {
-            val obj = JSONObject(body)
-            val current = obj.getJSONObject("current")
-            val temp = current.optDouble("temperature_2m", 21.0).roundToInt()
-            val hum = current.optInt("relative_humidity_2m", 65)
-            val wind = current.optDouble("wind_speed_10m", 8.0).roundToInt()
-            val code = current.optInt("weather_code", 2)
-            val obs = CwaObsResult(temp, hum, wind, weatherCodeToText(code), "Open-Meteo")
-
-            val hourly = obj.getJSONObject("hourly")
-            val times = hourly.getJSONArray("time")
-            val temps = hourly.getJSONArray("temperature_2m")
-            val pops = hourly.getJSONArray("precipitation_probability")
-            val codes = hourly.getJSONArray("weather_code")
-
-            val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.TAIWAN).format(Date())
-            var startIdx = 0
-            for (i in 0 until times.length()) {
-                if (times.optString(i).startsWith(currentHourPrefix)) { startIdx = i; break }
-            }
-            val list = mutableListOf<HourlyForecastItem>()
-            var idx = startIdx
+            val obj = JSONObject(body); val cur = obj.getJSONObject("current")
+            val temp = cur.optDouble("temperature_2m", 21.0).roundToInt()
+            val obs = CwaObsResult(temp, cur.optInt("relative_humidity_2m", 65), cur.optDouble("wind_speed_10m", 8.0).roundToInt(), weatherCodeToText(cur.optInt("weather_code", 2)), "Open-Meteo")
+            val hourly = obj.getJSONObject("hourly"); val times = hourly.getJSONArray("time"); val temps = hourly.getJSONArray("temperature_2m"); val pops = hourly.getJSONArray("precipitation_probability"); val codes = hourly.getJSONArray("weather_code")
+            val prefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.TAIWAN).format(Date())
+            var startIdx = 0; for (i in 0 until times.length()) { if (times.optString(i).startsWith(prefix)) { startIdx = i; break } }
+            val list = mutableListOf<HourlyForecastItem>(); var idx = startIdx
             while (idx < times.length() && list.size < 6) {
                 val rawTime = times.optString(idx)
-                val hhmm = if (rawTime.length >= 16) rawTime.substring(11, 16) else rawTime
-                list.add(HourlyForecastItem(if (list.isEmpty()) "現在" else hhmm, temps.optDouble(idx, temp.toDouble()).roundToInt(), weatherCodeToText(codes.optInt(idx, 2)), pops.optInt(idx, 10)))
+                list.add(HourlyForecastItem(if (list.isEmpty()) "現在" else if (rawTime.length >= 16) rawTime.substring(11, 16) else rawTime, temps.optDouble(idx, temp.toDouble()).roundToInt(), weatherCodeToText(codes.optInt(idx, 2)), pops.optInt(idx, 10)))
                 idx += 3
             }
             Pair(obs, list)
         }.getOrNull()
     }
 
-    private fun fetchLivePm25Aqi(lat: Double, lng: Double): Pair<Int, Int>? {
-        val url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lng&current=us_aqi,pm2_5&timezone=Asia%2FTaipei"
-        val body = httpGet(url) ?: return null
-        return runCatching {
-            val current = JSONObject(body).getJSONObject("current")
-            Pair(current.optInt("us_aqi", 42), current.optDouble("pm2_5", 8.0).roundToInt())
-        }.getOrNull()
-    }
-
-    private fun fetchLiveExchangeRates(): Pair<String, String>? {
-        val body = httpGet("https://open.er-api.com/v6/latest/TWD") ?: return null
-        return runCatching {
-            val rates = JSONObject(body).getJSONObject("rates")
-            Pair(String.format(Locale.US, "%.2f", 1.0 / rates.optDouble("USD", 0.0308)), String.format(Locale.US, "%.3f", 1.0 / rates.optDouble("JPY", 4.82)))
-        }.getOrNull()
-    }
+    private fun fetchLivePm25Aqi(lat: Double, lng: Double): Pair<Int, Int>? = httpGet("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lng&current=us_aqi,pm2_5&timezone=Asia%2FTaipei")?.let { runCatching { val c = JSONObject(it).getJSONObject("current"); Pair(c.optInt("us_aqi", 42), c.optDouble("pm2_5", 8.0).roundToInt()) }.getOrNull() }
+    private fun fetchLiveExchangeRates(): Pair<String, String>? = httpGet("https://open.er-api.com/v6/latest/TWD")?.let { runCatching { val r = JSONObject(it).getJSONObject("rates"); Pair(String.format(Locale.US, "%.2f", 1.0 / r.optDouble("USD", 0.0308)), String.format(Locale.US, "%.3f", 1.0 / r.optDouble("JPY", 4.82))) }.getOrNull() }
 
     private fun fetchYahooQuote(symbol: String, displayName: String, displaySymbol: String): FinanceItem? {
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1d&range=2d"
-        val body = httpGet(url, timeoutMs = 6000) ?: return null
+        val body = httpGet("https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1d&range=2d", timeoutMs = 6000) ?: return null
         return runCatching {
-            val result = JSONObject(body).getJSONObject("chart").getJSONArray("result").getJSONObject(0)
-            val meta = result.getJSONObject("meta")
-            val price = meta.optDouble("regularMarketPrice", Double.NaN)
-            val prev = meta.optDouble("chartPreviousClose", meta.optDouble("previousClose", price))
+            val meta = JSONObject(body).getJSONObject("chart").getJSONArray("result").getJSONObject(0).getJSONObject("meta")
+            val price = meta.optDouble("regularMarketPrice", Double.NaN); val prev = meta.optDouble("chartPreviousClose", meta.optDouble("previousClose", price))
             if (price.isNaN()) return null
-            val diff = price - prev
-            val isUp = diff >= 0.0
-            val sign = if (isUp) "+" else ""
-            val priceStr = if (price >= 1000) String.format(Locale.US, "%,.0f", price) else String.format(Locale.US, "%.2f", price)
-            val diffStr = if (abs(diff) >= 10) String.format(Locale.US, "%s%.1f", sign, diff) else String.format(Locale.US, "%s%.2f", sign, diff)
-            FinanceItem(displaySymbol, displayName, priceStr, diffStr, isUp)
+            val diff = price - prev; val isUp = diff >= 0.0; val sign = if (isUp) "+" else ""
+            FinanceItem(displaySymbol, displayName, if (price >= 1000) String.format(Locale.US, "%,.0f", price) else String.format(Locale.US, "%.2f", price), if (abs(diff) >= 10) String.format(Locale.US, "%s%.1f", sign, diff) else String.format(Locale.US, "%s%.2f", sign, diff), isUp)
         }.getOrNull()
     }
 
@@ -338,7 +240,7 @@ class OpenDataRepository {
         lat: Double = 24.8138,
         lng: Double = 120.9675,
         cwaApiKey: String = DEFAULT_CWA_KEY,
-        fetchTdxLive: Boolean = false
+        forceTdxRefresh: Boolean = false
     ): DashboardState = withContext(Dispatchers.IO) {
         val now = SimpleDateFormat("HH:mm", Locale.TAIWAN).format(Date())
         val activeKey = cwaApiKey.trim().ifBlank { DEFAULT_CWA_KEY }
@@ -348,26 +250,18 @@ class OpenDataRepository {
         val cwaObs = fetchCwaObservation(activeKey, lat, lng)
         val omPair = fetchOpenMeteoHourlyAndFallback(lat, lng)
 
-        // 若使用者手動點擊重新整理或首次觸發，向 TDX 抓取即時國道 CCTV 與路段車速
-        val tdxCctvs = if (fetchTdxLive) tdxClient.fetchFreewayCctvs() else emptyList()
-        val tdxSections = if (fetchTdxLive) tdxClient.fetchFreewayLiveSections() else emptyList()
+        // 智慧冷卻快取（8 分鐘 TTL）：首次或超過 8 分鐘自動抓 TDX，按重新整理則強制更新
+        val tdxCctvs = tdxClient.fetchFreewayCctvs(forceRefresh = forceTdxRefresh)
+        val tdxSections = tdxClient.fetchFreewayLiveSections(forceRefresh = forceTdxRefresh)
+        val tdxParking = tdxClient.fetchCityParkingLots(normCounty, lat, lng, forceRefresh = forceTdxRefresh)
 
-        val mergedCctvs = if (tdxCctvs.isNotEmpty()) {
-            tdxCctvs + builtInCctvFeeds.filter { it.category != "國道" }
-        } else {
-            builtInCctvFeeds
-        }
-
-        val mergedSections = if (tdxSections.isNotEmpty()) {
-            tdxSections + builtInRoadSections.filter { it.roadGroup != "國道" }
-        } else {
-            builtInRoadSections
-        }
+        val mergedCctvs = if (tdxCctvs.isNotEmpty()) tdxCctvs + builtInCctvFeeds.filter { it.category != "國道" } else builtInCctvFeeds
+        val mergedSections = if (tdxSections.isNotEmpty()) tdxSections + builtInRoadSections.filter { it.roadGroup != "國道" } else builtInRoadSections
+        val mergedParking = if (tdxParking.isNotEmpty()) tdxParking else fallbackParkingLots
 
         val tdxStatus = when {
-            tdxCctvs.isNotEmpty() || tdxSections.isNotEmpty() -> "TDX Live 已連線"
-            fetchTdxLive -> "TDX 連線失敗（使用備援）"
-            else -> "內建清單（點右上重整抓 TDX）"
+            tdxParking.any { it.isLive } || tdxCctvs.isNotEmpty() || tdxSections.isNotEmpty() -> "TDX Live（8分快取）"
+            else -> "內建備援清單"
         }
 
         val tempC = cwaObs?.tempC ?: cwaTownship?.first?.firstOrNull()?.tempC ?: omPair?.first?.tempC ?: 21
@@ -375,44 +269,17 @@ class OpenDataRepository {
         val windKmh = cwaObs?.windKmh ?: omPair?.first?.windKmh ?: 8
         val weatherDesc = cwaTownship?.first?.firstOrNull()?.weatherDesc ?: cwaObs?.weatherDesc ?: omPair?.first?.weatherDesc ?: "多雲"
         val rainProb = cwaTownship?.first?.firstOrNull()?.rainProb ?: omPair?.second?.firstOrNull()?.rainProb ?: 10
-        val weatherSource = when {
-            cwaTownship != null -> "中央氣象署鄉鎮預報（$normCounty $township）"
-            cwaObs != null -> cwaObs.source
-            else -> "Open-Meteo（CWA 連線失敗備援）"
-        }
+        val weatherSource = when { cwaTownship != null -> "中央氣象署鄉鎮預報（$normCounty $township）"; cwaObs != null -> cwaObs.source; else -> "Open-Meteo（CWA 備援）" }
         val forecastSummary = cwaTownship?.second?.takeIf { it.isNotBlank() } ?: "$normCounty$township・${tempC}°C $weatherDesc・降雨機率 ${rainProb}%"
 
         val hourlyList = cwaTownship?.first ?: omPair?.second?.takeIf { it.isNotEmpty() } ?: listOf(
-            HourlyForecastItem("現在", tempC, weatherDesc, rainProb),
-            HourlyForecastItem("+3h", tempC - 1, weatherDesc, rainProb),
-            HourlyForecastItem("+6h", tempC - 2, "多雲", 10),
-            HourlyForecastItem("+9h", tempC - 2, "多雲", 10),
-            HourlyForecastItem("+12h", tempC - 1, "多雲時晴", 10)
+            HourlyForecastItem("現在", tempC, weatherDesc, rainProb), HourlyForecastItem("+3h", tempC - 1, weatherDesc, rainProb),
+            HourlyForecastItem("+6h", tempC - 2, "多雲", 10), HourlyForecastItem("+9h", tempC - 2, "多雲", 10), HourlyForecastItem("+12h", tempC - 1, "多雲時晴", 10)
         )
-
-        val liveAqi = fetchLivePm25Aqi(lat, lng)
-        val liveFx = fetchLiveExchangeRates()
-
-        val liveFinance = listOf(
-            Triple("^TWII", "台股加權", "TAIEX"),
-            Triple("2330.TW", "台積電", "2330"),
-            Triple("2308.TW", "台達電", "2308"),
-            Triple("0050.TW", "元大台灣50", "0050"),
-            Triple("2356.TW", "英業達", "2356"),
-            Triple("2408.TW", "南亞科", "2408")
-        ).mapNotNull { (sym, name, dSym) -> fetchYahooQuote(sym, name, dSym) }
-
-        val aqiVal = liveAqi?.first ?: 42
-        val aqiLabel = when { aqiVal <= 50 -> "良好"; aqiVal <= 100 -> "普通"; aqiVal <= 150 -> "敏感注意"; else -> "不良" }
-
-        val fallbackFinance = listOf(
-            FinanceItem("TAIEX", "台股加權", "連線失敗", "--", true),
-            FinanceItem("2330", "台積電", "--", "--", true),
-            FinanceItem("2308", "台達電", "--", "--", true),
-            FinanceItem("0050", "元大台灣50", "--", "--", true),
-            FinanceItem("2356", "英業達", "--", "--", false),
-            FinanceItem("2408", "南亞科", "--", "--", true)
-        )
+        val liveAqi = fetchLivePm25Aqi(lat, lng); val liveFx = fetchLiveExchangeRates()
+        val liveFinance = listOf(Triple("^TWII", "台股加權", "TAIEX"), Triple("2330.TW", "台積電", "2330"), Triple("2308.TW", "台達電", "2308"), Triple("0050.TW", "元大台灣50", "0050"), Triple("2356.TW", "英業達", "2356"), Triple("2408.TW", "南亞科", "2408")).mapNotNull { (sym, name, dSym) -> fetchYahooQuote(sym, name, dSym) }
+        val aqiVal = liveAqi?.first ?: 42; val aqiLabel = when { aqiVal <= 50 -> "良好"; aqiVal <= 100 -> "普通"; aqiVal <= 150 -> "敏感注意"; else -> "不良" }
+        val fallbackFinance = listOf(FinanceItem("TAIEX", "台股加權", "連線失敗", "--", true), FinanceItem("2330", "台積電", "--", "--", true), FinanceItem("2308", "台達電", "--", "--", true), FinanceItem("0050", "元大台灣50", "--", "--", true), FinanceItem("2356", "英業達", "--", "--", false), FinanceItem("2408", "南亞科", "--", "--", true))
 
         DashboardState(
             env = EnvironmentStatus(district, normCounty, tempC, humidityPct, windKmh, weatherDesc, rainProb, aqiVal, aqiLabel, liveAqi?.second ?: 8, if (rainProb >= 50) "低量級" else "中量級", weatherSource, forecastSummary, hourlyList, "32.7", liveFx?.first ?: "32.50", liveFx?.second ?: "0.208", "今晚 19:15 清運"),
@@ -423,29 +290,19 @@ class OpenDataRepository {
                 ChargerStation("新竹大遠百地下充電站", "iCharging", "新竹市西大路", "CCS1 1/2・CCS2 1/2", 2, 4, 1.9, 60, "$7.5/度", 24.8016, 120.9648),
                 ChargerStation("新竹科學園區科技生活館", "TAIL", "新竹市東區工業東二路", "CCS1 0/4・CCS2 0/2", 0, 6, 6.2, 180, "$9.0/度", 24.7819, 121.0063)
             ),
-            parkingLots = listOf(
-                ParkingLot("新竹市文化局地下停車場", "新竹市東大路二段", 248, 350, "$30/hr", 0.8, 24.8152, 120.9693),
-                ParkingLot("府後地下停車場", "新竹市府後街", 42, 180, "$40/hr", 1.2, 24.8078, 120.9698),
-                ParkingLot("新竹火車站前廣場", "新竹市中華路二段", 0, 120, "$50/hr", 1.6, 24.8019, 120.9716),
-                ParkingLot("巨城購物中心停車場", "新竹市中央路", 186, 1200, "$60/hr", 2.1, 24.8099, 120.9749)
-            ),
-            travelTimes = listOf(
-                TravelTimeItem("台北 ⇄ 新竹", 52, "順暢"),
-                TravelTimeItem("新竹 ⇄ 台中", 66, "車多"),
-                TravelTimeItem("新竹 ⇄ 桃園機場", 38, "順暢"),
-                TravelTimeItem("台中 ⇄ 高雄", 118, "順暢")
-            ),
+            parkingLots = mergedParking,
+            travelTimes = listOf(TravelTimeItem("台北 ⇄ 新竹", 52, "順暢"), TravelTimeItem("新竹 ⇄ 台中", 66, "車多"), TravelTimeItem("新竹 ⇄ 桃園機場", 38, "順暢"), TravelTimeItem("台中 ⇄ 高雄", 118, "順暢")),
             cctvFeeds = mergedCctvs,
             financeItems = if (liveFinance.isNotEmpty()) liveFinance else fallbackFinance,
             lifeItems = listOf(
-                LifeEventItem("TDX 狀態", tdxStatus, "Client ID：hsiming0516-***（手動重整節省額度）", "TDX"),
+                LifeEventItem("TDX 狀態", tdxStatus, "停車 ${mergedParking.size} 處・已啟用 8 分鐘智慧快取", "TDX"),
                 LifeEventItem("匯率速報", "今日美金／日圓即時參考匯率", "USD ${liveFx?.first ?: "32.50"}・JPY ${liveFx?.second ?: "0.208"}", if (liveFx != null) "LIVE" else "離線"),
                 LifeEventItem("空氣品質", "即時 AQI $aqiVal ($aqiLabel)", "PM2.5：${liveAqi?.second ?: 8} μg/m³", "環境"),
                 LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給")
             ),
             radioStations = builtInStations,
             lastUpdated = now,
-            isLiveApiConnected = (cwaTownship != null || cwaObs != null || omPair != null || tdxCctvs.isNotEmpty()),
+            isLiveApiConnected = (cwaTownship != null || cwaObs != null || omPair != null || tdxCctvs.isNotEmpty() || tdxParking.isNotEmpty()),
             tdxStatusText = tdxStatus
         )
     }
@@ -463,37 +320,20 @@ class OpenDataRepository {
     }
 
     private fun parseJsonStations(jsonText: String): List<RadioStation> {
-        val arr = JSONArray(jsonText)
-        val result = mutableListOf<RadioStation>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val name = obj.optString("name")
-            val streamUrl = obj.optString("url", obj.optString("streamUrl"))
-            if (name.isBlank() || streamUrl.isBlank()) continue
-            result.add(RadioStation("ext_$i", name, obj.optString("freq", "線上清單"), obj.optString("category", "外部清單"), streamUrl, true))
-        }
+        val arr = JSONArray(jsonText); val result = mutableListOf<RadioStation>()
+        for (i in 0 until arr.length()) { val obj = arr.getJSONObject(i); val name = obj.optString("name"); val streamUrl = obj.optString("url", obj.optString("streamUrl")); if (name.isBlank() || streamUrl.isBlank()) continue; result.add(RadioStation("ext_$i", name, obj.optString("freq", "線上清單"), obj.optString("category", "外部清單"), streamUrl, true)) }
         return result
     }
 
     private fun parseM3uStations(m3uText: String): List<RadioStation> {
-        val lines = m3uText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val result = mutableListOf<RadioStation>()
-        var pendingName = ""
-        var pendingGroup = "外部清單"
+        val lines = m3uText.lines().map { it.trim() }.filter { it.isNotEmpty() }; val result = mutableListOf<RadioStation>(); var pendingName = ""; var pendingGroup = "外部清單"
         val groupRegex = Regex("group-title=\"([^\"]+)\"")
         lines.forEachIndexed { idx, line ->
-            if (line.startsWith("#EXTINF")) {
-                pendingGroup = groupRegex.find(line)?.groupValues?.get(1)?.ifBlank { "外部清單" } ?: "外部清單"
-                pendingName = line.substringAfterLast(",").trim()
-            } else if (line.startsWith("http://") || line.startsWith("https://")) {
-                result.add(RadioStation("m3u_$idx", pendingName.ifBlank { "電台 #${result.size + 1}" }, "M3U", pendingGroup, line, true))
-                pendingName = ""
-            }
+            if (line.startsWith("#EXTINF")) { pendingGroup = groupRegex.find(line)?.groupValues?.get(1)?.ifBlank { "外部清單" } ?: "外部清單"; pendingName = line.substringAfterLast(",").trim() }
+            else if (line.startsWith("http://") || line.startsWith("https://")) { result.add(RadioStation("m3u_$idx", pendingName.ifBlank { "電台 #${result.size + 1}" }, "M3U", pendingGroup, line, true)); pendingName = "" }
         }
         return result
     }
 
-    companion object {
-        const val DEFAULT_CWA_KEY = "CWA-8FEB8AB0-DB8E-4902-BE68-31D012F02E9B"
-    }
+    companion object { const val DEFAULT_CWA_KEY = "CWA-8FEB8AB0-DB8E-4902-BE68-31D012F02E9B" }
 }
