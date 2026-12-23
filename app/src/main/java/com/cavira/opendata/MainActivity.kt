@@ -1,7 +1,13 @@
 package com.cavira.opendata
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -13,10 +19,13 @@ import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import com.cavira.opendata.data.OpenDataRepository
 import com.cavira.opendata.model.RadioStation
 import com.cavira.opendata.ui.DashboardScreen
 import java.util.Locale
@@ -45,6 +54,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var isRadioBufferingState = mutableStateOf(false)
     private var radioErrorState = mutableStateOf<String?>(null)
     private var selectedNavAppState = mutableStateOf(NavApp.GOOGLE_MAPS)
+
+    private var cwaApiKeyState = mutableStateOf(OpenDataRepository.DEFAULT_CWA_KEY)
+    private var latState = mutableStateOf(24.8138)
+    private var lngState = mutableStateOf(120.9675)
+    private var districtState = mutableStateOf("新竹市北區")
+    private var countyState = mutableStateOf("新竹市")
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            fetchLastKnownLocation()
+        }
+    }
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         val player = mediaPlayer
@@ -88,6 +113,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         val prefs = getSharedPreferences("cavira_prefs", Context.MODE_PRIVATE)
         selectedNavAppState.value = NavApp.fromId(prefs.getString("nav_app", NavApp.GOOGLE_MAPS.id))
+        cwaApiKeyState.value = prefs.getString("cwa_api_key", OpenDataRepository.DEFAULT_CWA_KEY)
+            ?.ifBlank { OpenDataRepository.DEFAULT_CWA_KEY } ?: OpenDataRepository.DEFAULT_CWA_KEY
+
+        requestLocationIfNeeded()
 
         setContent {
             MaterialTheme(
@@ -106,6 +135,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     isRadioBuffering = isRadioBufferingState.value,
                     radioError = radioErrorState.value,
                     selectedNavApp = selectedNavAppState.value,
+                    cwaApiKey = cwaApiKeyState.value,
+                    currentDistrict = districtState.value,
+                    currentCounty = countyState.value,
+                    currentLat = latState.value,
+                    currentLng = lngState.value,
+                    onSaveCwaKey = { key ->
+                        val cleaned = key.trim().ifBlank { OpenDataRepository.DEFAULT_CWA_KEY }
+                        cwaApiKeyState.value = cleaned
+                        prefs.edit().putString("cwa_api_key", cleaned).apply()
+                        Toast.makeText(this, "已儲存中央氣象署授權碼", Toast.LENGTH_SHORT).show()
+                    },
+                    onRefreshLocation = { requestLocationIfNeeded() },
                     onSelectNavApp = { app ->
                         selectedNavAppState.value = app
                         prefs.edit().putString("nav_app", app.id).apply()
@@ -119,6 +160,48 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cavira_alert")
                     }
                 )
+            }
+        }
+    }
+
+    private fun requestLocationIfNeeded() {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) {
+            fetchLastKnownLocation()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fetchLastKnownLocation() {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        var best: Location? = null
+        for (p in providers) {
+            val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+            if (best == null || loc.time > best.time) {
+                best = loc
+            }
+        }
+        best?.let { loc ->
+            latState.value = loc.latitude
+            lngState.value = loc.longitude
+            runCatching {
+                @Suppress("DEPRECATION")
+                val addrs = Geocoder(this, Locale.TAIWAN).getFromLocation(loc.latitude, loc.longitude, 1)
+                val addr = addrs?.firstOrNull()
+                if (addr != null) {
+                    val admin = addr.adminArea ?: ""
+                    val locality = addr.locality ?: addr.subAdminArea ?: ""
+                    val sub = addr.subLocality ?: ""
+                    val countyName = admin.ifBlank { locality }.ifBlank { "新竹市" }
+                    countyState.value = countyName
+                    districtState.value = "$countyName${sub.ifBlank { locality }}".ifBlank { countyName }
+                }
             }
         }
     }

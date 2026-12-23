@@ -45,6 +45,13 @@ fun DashboardScreen(
     isRadioBuffering: Boolean,
     radioError: String?,
     selectedNavApp: NavApp,
+    cwaApiKey: String,
+    currentDistrict: String,
+    currentCounty: String,
+    currentLat: Double,
+    currentLng: Double,
+    onSaveCwaKey: (String) -> Unit,
+    onRefreshLocation: () -> Unit,
     onSelectNavApp: (NavApp) -> Unit,
     onPlayStation: (RadioStation) -> Unit,
     onToggleRadio: () -> Unit,
@@ -58,14 +65,59 @@ fun DashboardScreen(
     var activeTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
     var drivingSafeMode by remember { mutableStateOf(false) }
     var showNavPicker by remember { mutableStateOf(false) }
+    var showCwaDialog by remember { mutableStateOf(false) }
+    var keyDraft by remember(cwaApiKey) { mutableStateOf(cwaApiKey) }
 
     var customStations by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
     var playlistUrl by remember { mutableStateOf("") }
     var isSyncingPlaylist by remember { mutableStateOf(false) }
     var playlistMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        state = repository.loadDashboardData()
+    LaunchedEffect(currentDistrict, currentCounty, currentLat, currentLng, cwaApiKey) {
+        state = repository.loadDashboardData(
+            district = currentDistrict,
+            county = currentCounty,
+            lat = currentLat,
+            lng = currentLng,
+            cwaApiKey = cwaApiKey
+        )
+    }
+
+    if (showCwaDialog) {
+        AlertDialog(
+            onDismissRequest = { showCwaDialog = false },
+            containerColor = Color(0xFF161B22),
+            title = { Text("設定中央氣象署 CWA 授權碼", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "已內建預設授權碼，開箱即可直接抓取中央氣象署 10 分鐘即時觀測與 36 小時預報；如需更換自己的授權碼可於下方修改。",
+                        color = Color(0xFFD1D5DB),
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        placeholder = { Text("CWA-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveCwaKey(keyDraft)
+                    showCwaDialog = false
+                }) {
+                    Text("儲存並更新")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCwaDialog = false }) {
+                    Text("取消", color = Color(0xFF9CA3AF))
+                }
+            }
+        )
     }
 
     if (showNavPicker) {
@@ -148,8 +200,7 @@ fun DashboardScreen(
                         if (currentStation != null) onToggleRadio() else onPlayStation(target)
                     },
                     onNavigate = onNavigate,
-                    onSpeak = onSpeak,
-                    onRefresh = { scope.launch { state = repository.loadDashboardData() } }
+                    onSpeak = onSpeak
                 )
             } else {
                 FullPortraitProDashboard(
@@ -188,6 +239,7 @@ fun DashboardScreen(
                         playlistMessage = "已清除外部清單，保留內建 30 台。"
                     },
                     onOpenNavPicker = { showNavPicker = true },
+                    onOpenCwaDialog = { showCwaDialog = true },
                     onPlayStation = onPlayStation,
                     onToggleRadio = onToggleRadio,
                     onStopRadio = onStopRadio,
@@ -195,7 +247,18 @@ fun DashboardScreen(
                     onToggleSafeMode = { drivingSafeMode = !drivingSafeMode },
                     onNavigate = onNavigate,
                     onSpeak = onSpeak,
-                    onRefresh = { scope.launch { state = repository.loadDashboardData() } }
+                    onRefresh = {
+                        onRefreshLocation()
+                        scope.launch {
+                            state = repository.loadDashboardData(
+                                district = currentDistrict,
+                                county = currentCounty,
+                                lat = currentLat,
+                                lng = currentLng,
+                                cwaApiKey = cwaApiKey
+                            )
+                        }
+                    }
                 )
             }
         }
@@ -220,6 +283,7 @@ private fun FullPortraitProDashboard(
     onImportPlaylist: () -> Unit,
     onClearExternal: () -> Unit,
     onOpenNavPicker: () -> Unit,
+    onOpenCwaDialog: () -> Unit,
     onPlayStation: (RadioStation) -> Unit,
     onToggleRadio: () -> Unit,
     onStopRadio: () -> Unit,
@@ -240,6 +304,7 @@ private fun FullPortraitProDashboard(
             drivingSafeMode = drivingSafeMode,
             selectedNavApp = selectedNavApp,
             onOpenNavPicker = onOpenNavPicker,
+            onOpenCwaDialog = onOpenCwaDialog,
             onToggleSafeMode = onToggleSafeMode,
             onRefresh = onRefresh
         )
@@ -288,7 +353,7 @@ private fun FullPortraitProDashboard(
                     onStopRadio = onStopRadio
                 )
                 DashboardTab.CCTV -> CctvTabContent(state = state, drivingSafeMode = drivingSafeMode, onSpeak = onSpeak)
-                DashboardTab.LIFE_FINANCE -> LifeFinanceTabContent(state = state, onSpeak = onSpeak)
+                DashboardTab.LIFE_FINANCE -> LifeFinanceTabContent(state = state, onOpenCwaDialog = onOpenCwaDialog, onSpeak = onSpeak)
             }
         }
 
@@ -363,6 +428,7 @@ private fun TopStatusBar(
     drivingSafeMode: Boolean,
     selectedNavApp: NavApp,
     onOpenNavPicker: () -> Unit,
+    onOpenCwaDialog: () -> Unit,
     onToggleSafeMode: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -376,53 +442,60 @@ private fun TopStatusBar(
             .fillMaxWidth()
             .background(Color(0xFF161B22), RoundedCornerShape(16.dp))
             .border(1.dp, Color(0xFF262D38), RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(26.dp))
+            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(8.dp))
             Column {
-                Text("Cavira OpenData Pro", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
-                Text("${state.env.district}・導航:${selectedNavApp.label}", fontSize = 12.sp, color = Color(0xFF9CA3AF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Cavira OpenData Pro", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                Text("${state.env.district}・${state.env.weatherDesc}", fontSize = 12.sp, color = Color(0xFF9CA3AF), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier
                     .background(Color(0xFF0E1117), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenCwaDialog)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${state.env.tempC}°C", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("${state.env.tempC}°C", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.width(6.dp))
-                Box(Modifier.size(9.dp).clip(CircleShape).background(aqiColor))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(aqiColor))
                 Spacer(Modifier.width(4.dp))
-                Text("${state.env.aqi}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = aqiColor)
+                Text("${state.env.aqi}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = aqiColor)
+            }
+            IconButton(
+                onClick = onOpenCwaDialog,
+                modifier = Modifier.size(40.dp).background(Color(0xFF262D38), RoundedCornerShape(10.dp))
+            ) {
+                Icon(Icons.Default.Cloud, contentDescription = "CWA 授權碼", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
             }
             IconButton(
                 onClick = onOpenNavPicker,
-                modifier = Modifier.background(Color(0xFF262D38), RoundedCornerShape(12.dp))
+                modifier = Modifier.size(40.dp).background(Color(0xFF262D38), RoundedCornerShape(10.dp))
             ) {
-                Icon(Icons.Default.Navigation, contentDescription = "選擇導航軟體", tint = Color(0xFF4ADE80))
+                Icon(Icons.Default.Navigation, contentDescription = "選擇導航", tint = Color(0xFF4ADE80), modifier = Modifier.size(20.dp))
             }
             IconButton(
                 onClick = onToggleSafeMode,
-                modifier = Modifier
-                    .background(if (drivingSafeMode) Color(0xFF0284C7) else Color(0xFF262D38), RoundedCornerShape(12.dp))
+                modifier = Modifier.size(40.dp).background(if (drivingSafeMode) Color(0xFF0284C7) else Color(0xFF262D38), RoundedCornerShape(10.dp))
             ) {
                 Icon(
                     if (drivingSafeMode) Icons.Default.VisibilityOff else Icons.Default.Shield,
                     contentDescription = "行車安全模式",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             IconButton(
                 onClick = onRefresh,
-                modifier = Modifier.background(Color(0xFF262D38), RoundedCornerShape(12.dp))
+                modifier = Modifier.size(40.dp).background(Color(0xFF262D38), RoundedCornerShape(10.dp))
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = "重新整理", tint = Color(0xFF38BDF8))
+                Icon(Icons.Default.Refresh, contentDescription = "重新整理", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -469,6 +542,18 @@ private fun OverviewTabContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22))
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("🌤️ ${state.env.district}・${state.env.weatherSource}", fontSize = 13.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    Text(state.env.forecastSummary, fontSize = 15.sp, color = Color.White)
+                }
+            }
+        }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -561,57 +646,6 @@ private fun OverviewTabContent(
                 }
             }
         }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22))
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🎥 即時路況影像監控 (停等紅燈模式)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        if (drivingSafeMode) {
-                            Text("行車保護已遮蔽畫面", fontSize = 12.sp, color = Color(0xFFFACC15))
-                        }
-                    }
-                    if (drivingSafeMode) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(90.dp)
-                                .background(Color(0xFF0E1117), RoundedCornerShape(12.dp))
-                                .clickable { onSpeak("目前行車安全模式開啟中，僅提供語音路況提醒。") },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("行車中已隱藏影像・點擊語音播報路況", color = Color(0xFF9CA3AF), fontSize = 15.sp)
-                        }
-                    } else {
-                        val rows = state.cctvFeeds.chunked(2)
-                        rows.forEach { rowFeeds ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                rowFeeds.forEach { feed ->
-                                    CctvMiniCard(
-                                        feed = feed,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { onSpeak("${feed.title}，目前${feed.status}，${feed.speedText}") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        "⏱ 旅行時間：" + state.travelTimes.take(2).joinToString(" ｜ ") { "${it.route} ${it.minutes}分 (${it.status})" },
-                        fontSize = 14.sp,
-                        color = Color(0xFFCBD5E1)
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -632,12 +666,9 @@ private fun RadioTabContent(
     onToggleRadio: () -> Unit,
     onStopRadio: () -> Unit
 ) {
-    val categories = remember(stations) {
-        listOf("全部") + stations.map { it.category }.distinct()
-    }
+    val categories = remember(stations) { listOf("全部") + stations.map { it.category }.distinct() }
     var selectedCategory by remember { mutableStateOf("全部") }
     var showImportBox by remember { mutableStateOf(false) }
-
     val filteredStations = remember(stations, selectedCategory) {
         if (selectedCategory == "全部") stations else stations.filter { it.category == selectedCategory }
     }
@@ -660,7 +691,6 @@ private fun RadioTabContent(
                 }
             }
         }
-
         if (showImportBox) {
             item {
                 Card(
@@ -669,7 +699,6 @@ private fun RadioTabContent(
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("輸入外部 M3U 或 JSON 電台清單網址：", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         OutlinedTextField(
                             value = playlistUrl,
                             onValueChange = onPlaylistUrlChange,
@@ -678,121 +707,63 @@ private fun RadioTabContent(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onImportPlaylist,
-                                enabled = !isSyncingPlaylist && playlistUrl.isNotBlank(),
-                                modifier = Modifier.weight(1f)
-                            ) {
+                            Button(onClick = onImportPlaylist, enabled = !isSyncingPlaylist && playlistUrl.isNotBlank(), modifier = Modifier.weight(1f)) {
                                 Text(if (isSyncingPlaylist) "抓取中..." else "載入外部清單")
                             }
                             if (stations.any { it.isExternal }) {
-                                OutlinedButton(onClick = onClearExternal) {
-                                    Text("清除外部")
-                                }
+                                OutlinedButton(onClick = onClearExternal) { Text("清除外部") }
                             }
                         }
-                        if (playlistMessage != null) {
-                            Text(playlistMessage, fontSize = 13.sp, color = Color(0xFF4ADE80))
-                        }
+                        if (playlistMessage != null) Text(playlistMessage, fontSize = 13.sp, color = Color(0xFF4ADE80))
                     }
                 }
             }
         }
-
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 categories.forEach { cat ->
                     val selected = cat == selectedCategory
-                    FilterChip(
-                        selected = selected,
-                        onClick = { selectedCategory = cat },
-                        label = {
-                            val count = if (cat == "全部") stations.size else stations.count { it.category == cat }
-                            Text("$cat ($count)", fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                        }
-                    )
+                    FilterChip(selected = selected, onClick = { selectedCategory = cat }, label = {
+                        val count = if (cat == "全部") stations.size else stations.count { it.category == cat }
+                        Text("$cat ($count)", fontSize = 13.sp)
+                    })
                 }
             }
         }
-
         if (radioError != null) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF7F1D1D), RoundedCornerShape(12.dp))
-                        .padding(12.dp)
-                ) {
+                Box(modifier = Modifier.fillMaxWidth().background(Color(0xFF7F1D1D), RoundedCornerShape(12.dp)).padding(12.dp)) {
                     Text(radioError, color = Color.White, fontSize = 14.sp)
                 }
             }
         }
-
         items(filteredStations, key = { it.id }) { station ->
             val isSelected = currentStation?.id == station.id
             val isLive = isSelected && isRadioPlaying
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) Color(0xFF38BDF8) else Color(0xFF262D38),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .clickable { onPlayStation(station) },
+                modifier = Modifier.fillMaxWidth().border(if (isSelected) 2.dp else 1.dp, if (isSelected) Color(0xFF38BDF8) else Color(0xFF262D38), RoundedCornerShape(16.dp)).clickable { onPlayStation(station) },
                 colors = CardDefaults.cardColors(containerColor = if (isSelected) Color(0xFF1E293B) else Color(0xFF161B22)),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(if (isLive) Color(0xFF0284C7) else Color(0xFF0E1117), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSelected && isRadioBuffering) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    if (isLive) Icons.Default.GraphicEq else Icons.Default.Radio,
-                                    contentDescription = null,
-                                    tint = if (isLive) Color.White else Color(0xFF38BDF8)
-                                )
-                            }
+                        Box(modifier = Modifier.size(44.dp).background(if (isLive) Color(0xFF0284C7) else Color(0xFF0E1117), CircleShape), contentAlignment = Alignment.Center) {
+                            if (isSelected && isRadioBuffering) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                            else Icon(if (isLive) Icons.Default.GraphicEq else Icons.Default.Radio, contentDescription = null, tint = if (isLive) Color.White else Color(0xFF38BDF8))
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(station.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text(
-                                "${station.freqOrTag}・${station.category}" + if (station.isExternal) "・外部" else "",
-                                fontSize = 12.sp,
-                                color = if (station.isExternal) Color(0xFFFACC15) else Color(0xFF9CA3AF)
-                            )
+                            Text("${station.freqOrTag}・${station.category}", fontSize = 12.sp, color = Color(0xFF9CA3AF))
                         }
                     }
                     if (isSelected) {
                         Row {
-                            IconButton(onClick = onToggleRadio) {
-                                Icon(if (isRadioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
-                            }
-                            IconButton(onClick = onStopRadio) {
-                                Icon(Icons.Default.Stop, contentDescription = null, tint = Color(0xFFF87171))
-                            }
+                            IconButton(onClick = onToggleRadio) { Icon(if (isRadioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, tint = Color.White) }
+                            IconButton(onClick = onStopRadio) { Icon(Icons.Default.Stop, contentDescription = null, tint = Color(0xFFF87171)) }
                         }
                     } else {
-                        Button(onClick = { onPlayStation(station) }) {
-                            Text("收聽")
-                        }
+                        Button(onClick = { onPlayStation(station) }) { Text("收聽") }
                     }
                 }
             }
@@ -801,60 +772,35 @@ private fun RadioTabContent(
 }
 
 @Composable
-private fun EvParkingTabContent(
-    state: DashboardState,
-    selectedNavApp: NavApp,
-    onOpenNavPicker: () -> Unit,
-    onNavigate: (Double, Double, String) -> Unit
-) {
+private fun EvParkingTabContent(state: DashboardState, selectedNavApp: NavApp, onOpenNavPicker: () -> Unit, onNavigate: (Double, Double, String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("⚡ 附近快充站（依距離排序）", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
-                OutlinedButton(onClick = onOpenNavPicker) {
-                    Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(selectedNavApp.label, fontSize = 12.sp)
-                }
+                OutlinedButton(onClick = onOpenNavPicker) { Text(selectedNavApp.label, fontSize = 12.sp) }
             }
         }
         items(state.chargers) { charger ->
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable { onNavigate(charger.lat, charger.lng, charger.name) },
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-                shape = RoundedCornerShape(14.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth().clickable { onNavigate(charger.lat, charger.lng, charger.name) }, colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(charger.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text("${charger.connectorInfo}・最高 ${charger.powerKw}kW・${charger.feePerKwh}", fontSize = 14.sp, color = Color(0xFF9CA3AF))
                     }
-                    Button(onClick = { onNavigate(charger.lat, charger.lng, charger.name) }) {
-                        Text("${charger.distanceKm}km 導航")
-                    }
+                    Button(onClick = { onNavigate(charger.lat, charger.lng, charger.name) }) { Text("${charger.distanceKm}km 導航") }
                 }
             }
         }
         item { Spacer(Modifier.height(8.dp)); Text("🅿️ 附近即時停車場", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80)) }
         items(state.parkingLots) { lot ->
             val color = if (lot.available > 0) Color(0xFF4ADE80) else Color(0xFFF87171)
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable { onNavigate(lot.lat, lot.lng, lot.name) },
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-                shape = RoundedCornerShape(14.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth().clickable { onNavigate(lot.lat, lot.lng, lot.name) }, colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(lot.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text("剩餘 ${lot.available}/${lot.total}・${lot.feePerHour}・距離 ${lot.distanceKm}km", fontSize = 14.sp, color = color)
                     }
-                    Button(onClick = { onNavigate(lot.lat, lot.lng, lot.name) }) {
-                        Text("導航")
-                    }
+                    Button(onClick = { onNavigate(lot.lat, lot.lng, lot.name) }) { Text("導航") }
                 }
             }
         }
@@ -867,11 +813,7 @@ private fun TrafficTabContent(state: DashboardState, onSpeak: (String) -> Unit) 
         item { Text("🛣️ 國道即時路況與旅行時間", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White) }
         items(state.alerts) { alert ->
             val color = if (alert.isSevere) Color(0xFFF87171) else Color(0xFF4ADE80)
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable { onSpeak(alert.detail) },
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-                shape = RoundedCornerShape(14.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth().clickable { onSpeak(alert.detail) }, colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("${alert.road} ${alert.section}・${alert.status} (${alert.speedKmh} km/h)", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = color)
@@ -882,39 +824,22 @@ private fun TrafficTabContent(state: DashboardState, onSpeak: (String) -> Unit) 
                 }
             }
         }
-        items(state.travelTimes) { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF161B22), RoundedCornerShape(12.dp))
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(item.route, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("${item.minutes} 分鐘・${item.status}", fontSize = 17.sp, color = if (item.status == "順暢") Color(0xFF4ADE80) else Color(0xFFFACC15))
-            }
-        }
     }
 }
 
 @Composable
 private fun CctvTabContent(state: DashboardState, drivingSafeMode: Boolean, onSpeak: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text(
-                if (drivingSafeMode) "🎥 影像牆（行車安全模式已開啟）" else "🎥 常用路段即時監控影像牆",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
+        item { Text(if (drivingSafeMode) "🎥 影像牆（行車安全模式已開啟）" else "🎥 常用路段即時監控影像牆", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
         items(state.cctvFeeds.chunked(2)) { pair ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 pair.forEach { feed ->
-                    CctvMiniCard(
-                        feed = feed,
-                        modifier = Modifier.weight(1f).height(150.dp),
-                        onClick = { onSpeak("${feed.title}，目前${feed.status}，${feed.speedText}") }
-                    )
+                    Card(modifier = Modifier.weight(1f).height(110.dp).clickable { onSpeak("${feed.title}，目前${feed.status}") }, colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22))) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                            Text(feed.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("${feed.location}・${feed.speedText}", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                        }
+                    }
                 }
             }
         }
@@ -922,18 +847,19 @@ private fun CctvTabContent(state: DashboardState, drivingSafeMode: Boolean, onSp
 }
 
 @Composable
-private fun LifeFinanceTabContent(state: DashboardState, onSpeak: (String) -> Unit) {
+private fun LifeFinanceTabContent(state: DashboardState, onOpenCwaDialog: () -> Unit, onSpeak: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("📈 台股與 ETF 即時看板", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8)) }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("📈 台股與 ETF 即時看板", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                OutlinedButton(onClick = onOpenCwaDialog) { Text("CWA 授權碼", fontSize = 12.sp) }
+            }
+        }
         items(state.financeItems.chunked(2)) { pair ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair.forEach { fin ->
                     val changeColor = if (fin.isUp) Color(0xFFF87171) else Color(0xFF4ADE80)
-                    Card(
-                        modifier = Modifier.weight(1f),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
+                    Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(14.dp)) {
                             Text("${fin.name} (${fin.symbol})", fontSize = 14.sp, color = Color(0xFF9CA3AF))
                             Text(fin.value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -943,16 +869,12 @@ private fun LifeFinanceTabContent(state: DashboardState, onSpeak: (String) -> Un
                 }
             }
         }
-        item { Spacer(Modifier.height(6.dp)); Text("🌄 戶外露營・涼適點與藝文活動", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80)) }
+        item { Spacer(Modifier.height(6.dp)); Text("🌤️ 即時氣象（定位）與生活資訊", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80)) }
         items(state.lifeItems) { item ->
-            Card(
-                modifier = Modifier.fillMaxWidth().clickable { onSpeak("${item.title}，${item.subtitle}") },
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-                shape = RoundedCornerShape(14.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth().clickable { onSpeak("${item.title}，${item.subtitle}") }, colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(item.title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(item.subtitle, fontSize = 13.sp, color = Color(0xFF9CA3AF))
                     }
                     Surface(color = Color(0xFF262D38), shape = RoundedCornerShape(8.dp)) {
@@ -965,71 +887,21 @@ private fun LifeFinanceTabContent(state: DashboardState, onSpeak: (String) -> Un
 }
 
 @Composable
-private fun CctvMiniCard(feed: CctvFeed, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val badgeColor = when (feed.status) {
-        "順暢" -> Color(0xFF4ADE80)
-        "壅塞" -> Color(0xFFF87171)
-        else -> Color(0xFFFACC15)
-    }
-    Column(
-        modifier = modifier
-            .background(Color(0xFF0E1117), RoundedCornerShape(12.dp))
-            .border(1.dp, Color(0xFF262D38), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(feed.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Text(feed.status, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = badgeColor)
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .background(Color(0xFF1F2937), RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Videocam, contentDescription = null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("${feed.location}・點擊播報", fontSize = 12.sp, color = Color(0xFFD1D5DB))
-            }
-        }
-        Text(feed.speedText, fontSize = 12.sp, color = Color(0xFF9CA3AF))
-    }
-}
-
-@Composable
 private fun BottomNavBar(activeTab: DashboardTab, onTabSelect: (DashboardTab) -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF161B22), RoundedCornerShape(18.dp))
-            .border(1.dp, Color(0xFF262D38), RoundedCornerShape(18.dp))
-            .padding(6.dp),
+        modifier = Modifier.fillMaxWidth().background(Color(0xFF161B22), RoundedCornerShape(18.dp)).border(1.dp, Color(0xFF262D38), RoundedCornerShape(18.dp)).padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         DashboardTab.entries.forEach { tab ->
             val selected = tab == activeTab
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp)
-                    .background(if (selected) Color(0xFF0284C7) else Color.Transparent, RoundedCornerShape(14.dp))
-                    .clickable { onTabSelect(tab) },
+                modifier = Modifier.weight(1f).height(64.dp).background(if (selected) Color(0xFF0284C7) else Color.Transparent, RoundedCornerShape(14.dp)).clickable { onTabSelect(tab) },
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(tab.icon, contentDescription = tab.label, tint = if (selected) Color.White else Color(0xFF9CA3AF), modifier = Modifier.size(20.dp))
                     Spacer(Modifier.height(2.dp))
-                    Text(
-                        tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) Color.White else Color(0xFF9CA3AF),
-                        maxLines = 1
-                    )
+                    Text(tab.label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, color = if (selected) Color.White else Color(0xFF9CA3AF), maxLines = 1)
                 }
             }
         }
@@ -1046,79 +918,30 @@ private fun CompactSplitDashboard(
     onOpenNavPicker: () -> Unit,
     onPlayFirstRadio: () -> Unit,
     onNavigate: (Double, Double, String) -> Unit,
-    onSpeak: (String) -> Unit,
-    onRefresh: () -> Unit
+    onSpeak: (String) -> Unit
 ) {
-    val severe = state.alerts.firstOrNull()
     val nearestCharger = state.chargers.minByOrNull { it.distanceKm } ?: return
-
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        SplitCard(
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            title = "前方路況",
-            value = severe?.status ?: "順暢",
-            sub = severe?.section ?: "路況正常",
-            accent = if (severe?.isSevere == true) Color(0xFFF87171) else Color(0xFF4ADE80),
-            action = "語音播報",
-            onClick = { onSpeak(severe?.detail ?: "目前前方路況順暢。") }
-        )
-        SplitCard(
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            title = "最近快充 (${selectedNavApp.label})",
-            value = "${nearestCharger.available}/${nearestCharger.total} 空槍",
-            sub = "${nearestCharger.name}・${nearestCharger.distanceKm}km",
-            accent = Color(0xFF38BDF8),
-            action = "一鍵導航",
-            onClick = { onNavigate(nearestCharger.lat, nearestCharger.lng, nearestCharger.name) }
-        )
-        SplitCard(
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            title = "網路廣播",
-            value = if (isRadioPlaying) "播放中" else "共 ${allStations.size} 台",
-            sub = currentStation?.name ?: allStations.first().name,
-            accent = if (isRadioPlaying) Color(0xFF4ADE80) else Color(0xFFFACC15),
-            action = if (isRadioPlaying) "暫停廣播" else "開啟廣播",
-            onClick = onPlayFirstRadio
-        )
+    Row(modifier = Modifier.fillMaxSize().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SplitCard(Modifier.weight(1f).fillMaxHeight(), state.env.district, "${state.env.tempC}°C ${state.env.weatherDesc}", "降雨 ${state.env.rainProb}%・AQI ${state.env.aqi}", Color(0xFF4ADE80), "播報天氣") {
+            onSpeak("${state.env.district}目前氣溫 ${state.env.tempC} 度，${state.env.weatherDesc}，降雨機率百分之 ${state.env.rainProb}。")
+        }
+        SplitCard(Modifier.weight(1f).fillMaxHeight(), "最近快充 (${selectedNavApp.label})", "${nearestCharger.available}/${nearestCharger.total} 空槍", "${nearestCharger.name}・${nearestCharger.distanceKm}km", Color(0xFF38BDF8), "一鍵導航") {
+            onNavigate(nearestCharger.lat, nearestCharger.lng, nearestCharger.name)
+        }
+        SplitCard(Modifier.weight(1f).fillMaxHeight(), "網路廣播", if (isRadioPlaying) "播放中" else "共 ${allStations.size} 台", currentStation?.name ?: allStations.first().name, if (isRadioPlaying) Color(0xFF4ADE80) else Color(0xFFFACC15), if (isRadioPlaying) "暫停廣播" else "開啟廣播", onPlayFirstRadio)
     }
 }
 
 @Composable
-private fun SplitCard(
-    modifier: Modifier,
-    title: String,
-    value: String,
-    sub: String,
-    accent: Color,
-    action: String,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = modifier.clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
+private fun SplitCard(modifier: Modifier, title: String, value: String, sub: String, accent: Color, action: String, onClick: () -> Unit) {
+    Card(modifier = modifier.clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Text(title, fontSize = 14.sp, color = Color(0xFF9CA3AF), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Column {
-                Text(value, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1)
-                Text(sub, fontSize = 13.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(value, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1)
+                Text(sub, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(accent.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(modifier = Modifier.fillMaxWidth().background(accent.copy(alpha = 0.2f), RoundedCornerShape(10.dp)).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 Text(action, fontSize = 14.sp, color = accent, fontWeight = FontWeight.Bold)
             }
         }

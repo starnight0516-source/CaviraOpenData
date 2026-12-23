@@ -4,13 +4,16 @@ import com.cavira.opendata.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.*
 
 class OpenDataRepository {
 
@@ -54,22 +57,241 @@ class OpenDataRepository {
         RadioStation("gold_fm", "Gold FM 健康", "FM 90.1", "放鬆知性", "http://onair.goldfm.com.tw:8000/live.mp3")
     )
 
-    suspend fun loadDashboardData(district: String = "新竹市北區"): DashboardState = withContext(Dispatchers.IO) {
+    private fun httpGet(urlStr: String, timeoutMs: Int = 8000): String? {
+        return runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android) CaviraOpenData/4.2")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            conn.disconnect()
+            text
+        }.getOrNull()
+    }
+
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2).pow(2) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+        return r * 2 * asin(sqrt(a))
+    }
+
+    private fun normalizeCountyName(rawCounty: String): String {
+        val c = rawCounty.replace("台", "臺").trim()
+        val supported = listOf(
+            "臺北市", "新北市", "桃園市", "臺中市", "臺南市", "高雄市",
+            "基隆市", "新竹市", "新竹縣", "苗栗縣", "彰化縣", "南投縣",
+            "雲林縣", "嘉義市", "嘉義縣", "屏東縣", "宜蘭縣", "花蓮縣",
+            "臺東縣", "澎湖縣", "金門縣", "連江縣"
+        )
+        return supported.firstOrNull { c.contains(it) || c.startsWith(it.take(2)) } ?: "新竹市"
+    }
+
+    private fun fetchCwaObservation(apiKey: String, lat: Double, lng: Double): Triple<Int, String, String>? {
+        val url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0003-001?Authorization=${URLEncoder.encode(apiKey, "UTF-8")}"
+        val body = httpGet(url, timeoutMs = 10000) ?: return null
+        return runCatching {
+            val stations = JSONObject(body).getJSONObject("records").getJSONArray("Station")
+            var bestStation: JSONObject? = null
+            var minDist = Double.MAX_VALUE
+            for (i in 0 until stations.length()) {
+                val st = stations.getJSONObject(i)
+                val coords = st.getJSONObject("GeoInfo").optJSONArray("Coordinates") ?: continue
+                var stLat = Double.NaN
+                var stLng = Double.NaN
+                for (j in 0 until coords.length()) {
+                    val c = coords.getJSONObject(j)
+                    if (c.optString("CoordinateName") == "WGS84") {
+                        stLat = c.optDouble("StationLatitude", Double.NaN)
+                        stLng = c.optDouble("StationLongitude", Double.NaN)
+                        break
+                    }
+                }
+                if (stLat.isNaN() || stLng.isNaN()) continue
+                val d = haversineKm(lat, lng, stLat, stLng)
+                if (d < minDist) {
+                    minDist = d
+                    bestStation = st
+                }
+            }
+            val chosen = bestStation ?: return null
+            val stName = chosen.optString("StationName", "測站")
+            val el = chosen.getJSONObject("WeatherElement")
+            val temp = el.optString("AirTemperature", "21").toDoubleOrNull()?.roundToInt() ?: 21
+            val wx = el.optString("Weather", "多雲")
+            Triple(temp, wx, "中央氣象署 $stName 測站（${String.format(Locale.US, "%.1f", minDist)} km）")
+        }.getOrNull()
+    }
+
+    private fun fetchCwaForecast36h(apiKey: String, county: String): Pair<Int, String>? {
+        val locName = URLEncoder.encode(normalizeCountyName(county), "UTF-8")
+        val url = "https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001?Authorization=${URLEncoder.encode(apiKey, "UTF-8")}&locationName=$locName"
+        val body = httpGet(url, timeoutMs = 10000) ?: return null
+        return runCatching {
+            val locations = JSONObject(body).getJSONObject("records").getJSONArray("location")
+            if (locations.length() == 0) return null
+            val elements = locations.getJSONObject(0).getJSONArray("weatherElement")
+            var wx = "多雲"
+            var pop = 10
+            var minT = "--"
+            var maxT = "--"
+            var ci = ""
+            for (i in 0 until elements.length()) {
+                val el = elements.getJSONObject(i)
+                val name = el.optString("elementName")
+                val param = el.getJSONArray("time").getJSONObject(0).getJSONObject("parameter")
+                val pName = param.optString("parameterName")
+                when (name) {
+                    "Wx" -> wx = pName
+                    "PoP" -> pop = pName.toIntOrNull() ?: 10
+                    "MinT" -> minT = pName
+                    "MaxT" -> maxT = pName
+                    "CI" -> ci = pName
+                }
+            }
+            Pair(pop, "$wx・氣溫 $minT～$maxT°C・降雨 $pop%・$ci")
+        }.getOrNull()
+    }
+
+    private fun fetchOpenMeteoFallback(lat: Double, lng: Double): Triple<Int, String, Int>? {
+        val weatherUrl =
+            "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng&current=temperature_2m,precipitation_probability,weather_code&timezone=Asia%2FTaipei"
+        val body = httpGet(weatherUrl) ?: return null
+        return runCatching {
+            val current = JSONObject(body).getJSONObject("current")
+            val temp = current.optDouble("temperature_2m", 21.0).roundToInt()
+            val code = current.optInt("weather_code", 2)
+            val rainProb = current.optInt("precipitation_probability", 10)
+            val desc = when (code) {
+                0 -> "晴朗"
+                1, 2 -> "多雲時晴"
+                3 -> "陰天"
+                45, 48 -> "起霧"
+                51, 53, 55, 61, 63, 65 -> "有雨"
+                80, 81, 82 -> "陣雨"
+                95, 96, 99 -> "雷陣雨"
+                else -> "多雲"
+            }
+            Triple(temp, desc, rainProb)
+        }.getOrNull()
+    }
+
+    private fun fetchLivePm25Aqi(lat: Double, lng: Double): Pair<Int, Int>? {
+        val url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lng&current=us_aqi,pm2_5&timezone=Asia%2FTaipei"
+        val body = httpGet(url) ?: return null
+        return runCatching {
+            val current = JSONObject(body).getJSONObject("current")
+            val aqi = current.optInt("us_aqi", 42)
+            val pm25 = current.optDouble("pm2_5", 8.0).roundToInt()
+            Pair(aqi, pm25)
+        }.getOrNull()
+    }
+
+    private fun fetchLiveExchangeRates(): Pair<String, String>? {
+        val body = httpGet("https://open.er-api.com/v6/latest/TWD") ?: return null
+        return runCatching {
+            val rates = JSONObject(body).getJSONObject("rates")
+            val usd = 1.0 / rates.optDouble("USD", 0.0308)
+            val jpy = 1.0 / rates.optDouble("JPY", 4.82)
+            Pair(String.format(Locale.US, "%.2f", usd), String.format(Locale.US, "%.3f", jpy))
+        }.getOrNull()
+    }
+
+    private fun fetchYahooQuote(symbol: String, displayName: String, displaySymbol: String): FinanceItem? {
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1d&range=2d"
+        val body = httpGet(url, timeoutMs = 6000) ?: return null
+        return runCatching {
+            val result = JSONObject(body).getJSONObject("chart").getJSONArray("result").getJSONObject(0)
+            val meta = result.getJSONObject("meta")
+            val price = meta.optDouble("regularMarketPrice", Double.NaN)
+            val prev = meta.optDouble("chartPreviousClose", meta.optDouble("previousClose", price))
+            if (price.isNaN()) return null
+            val diff = price - prev
+            val isUp = diff >= 0.0
+            val sign = if (isUp) "+" else ""
+            val priceStr = if (price >= 1000) String.format(Locale.US, "%,.0f", price) else String.format(Locale.US, "%.2f", price)
+            val diffStr = if (kotlin.math.abs(diff) >= 10) String.format(Locale.US, "%s%.1f", sign, diff) else String.format(Locale.US, "%s%.2f", sign, diff)
+            FinanceItem(displaySymbol, displayName, priceStr, diffStr, isUp)
+        }.getOrNull()
+    }
+
+    suspend fun loadDashboardData(
+        district: String = "新竹市北區",
+        county: String = "新竹市",
+        lat: Double = 24.8138,
+        lng: Double = 120.9675,
+        cwaApiKey: String = DEFAULT_CWA_KEY
+    ): DashboardState = withContext(Dispatchers.IO) {
         val now = SimpleDateFormat("HH:mm:ss", Locale.TAIWAN).format(Date())
+
+        val activeKey = cwaApiKey.trim().ifBlank { DEFAULT_CWA_KEY }
+        val cwaObs = fetchCwaObservation(activeKey, lat, lng)
+        val cwaFcst = fetchCwaForecast36h(activeKey, county)
+        val fallbackWeather = if (cwaObs == null) fetchOpenMeteoFallback(lat, lng) else null
+
+        val tempC = cwaObs?.first ?: fallbackWeather?.first ?: 21
+        val weatherDesc = cwaObs?.second ?: fallbackWeather?.second ?: "多雲"
+        val rainProb = cwaFcst?.first ?: fallbackWeather?.third ?: 10
+        val weatherSource = cwaObs?.third ?: "Open-Meteo（CWA 連線失敗備援）"
+        val forecastSummary = cwaFcst?.second ?: "${tempC}°C ${weatherDesc}・降雨機率 ${rainProb}%"
+
+        val liveAqi = fetchLivePm25Aqi(lat, lng)
+        val liveFx = fetchLiveExchangeRates()
+
+        val targetQuotes = listOf(
+            Triple("^TWII", "台股加權", "TAIEX"),
+            Triple("2330.TW", "台積電", "2330"),
+            Triple("2308.TW", "台達電", "2308"),
+            Triple("0050.TW", "元大台灣50", "0050"),
+            Triple("2356.TW", "英業達", "2356"),
+            Triple("2408.TW", "南亞科", "2408")
+        )
+        val liveFinance = targetQuotes.mapNotNull { (sym, name, dSym) ->
+            fetchYahooQuote(sym, name, dSym)
+        }
+
+        val isConnected = (cwaObs != null || fallbackWeather != null || liveAqi != null || liveFx != null || liveFinance.isNotEmpty())
+
+        val aqiVal = liveAqi?.first ?: 42
+        val aqiLabel = when {
+            aqiVal <= 50 -> "良好"
+            aqiVal <= 100 -> "普通"
+            aqiVal <= 150 -> "對敏感族群不健康"
+            else -> "不良"
+        }
+
+        val fallbackFinance = listOf(
+            FinanceItem("TAIEX", "台股加權", "連線失敗", "--", true),
+            FinanceItem("2330", "台積電", "--", "--", true),
+            FinanceItem("2308", "台達電", "--", "--", true),
+            FinanceItem("0050", "元大台灣50", "--", "--", true),
+            FinanceItem("2356", "英業達", "--", "--", false),
+            FinanceItem("2408", "南亞科", "--", "--", true)
+        )
 
         DashboardState(
             env = EnvironmentStatus(
                 district = district,
-                tempC = 21,
-                weatherDesc = "多雲時晴",
-                rainProb = 10,
-                aqi = 42,
-                aqiStatus = "良好",
-                pm25 = 8,
-                uvIndex = "中量級",
+                county = normalizeCountyName(county),
+                tempC = tempC,
+                weatherDesc = weatherDesc,
+                rainProb = rainProb,
+                aqi = aqiVal,
+                aqiStatus = aqiLabel,
+                pm25 = liveAqi?.second ?: 8,
+                uvIndex = if (rainProb >= 50) "低量級" else "中量級",
+                weatherSource = weatherSource,
+                forecastSummary = forecastSummary,
                 fuel95 = "32.7",
-                usdRate = "33.12",
-                jpyRate = "0.205",
+                usdRate = liveFx?.first ?: "32.50",
+                jpyRate = liveFx?.second ?: "0.208",
                 trashTime = "今晚 19:15 清運"
             ),
             alerts = listOf(
@@ -112,25 +334,28 @@ class OpenDataRepository {
                 CctvFeed("n1_hukou", "國1 湖口 84.5K", "北上車道", "42 km/h", "壅塞", "https://cctv.freeway.gov.tw"),
                 CctvFeed("n1_zhubei", "國1 竹北 91.2K", "雙向車道", "86 km/h", "順暢", "https://cctv.freeway.gov.tw"),
                 CctvFeed("p68_hsinchu", "台68 新竹一", "往竹東", "78 km/h", "順暢", "https://thb.gov.tw"),
-                CctvFeed("hehuanshan", "合歡山武嶺", "標高 3275m", "8°C 起霧", "管制中", "https://www.opendata.vip")
+                CctvFeed("hehuanshan", "合歡山武嶺", "標高 3275m", "即時影像", "檢視", "https://www.opendata.vip")
             ),
-            financeItems = listOf(
-                FinanceItem("TAIEX", "台股加權", "22,854.21", "+142.50", true),
-                FinanceItem("2330", "台積電", "1,025", "+15", true),
-                FinanceItem("2308", "台達電", "398.5", "+6.5", true),
-                FinanceItem("0050", "元大台灣50", "194.2", "+1.8", true),
-                FinanceItem("2356", "英業達", "51.8", "-0.4", false),
-                FinanceItem("2408", "南亞科", "44.2", "+0.6", true)
-            ),
+            financeItems = if (liveFinance.isNotEmpty()) liveFinance else fallbackFinance,
             lifeItems = listOf(
-                LifeEventItem("登山氣象", "合歡山 / 玉山即時天氣", "8°C 陰・降雨 20%・雪季管制注意", "戶外"),
-                LifeEventItem("露營推薦", "五峰 / 尖石高海拔露營場", "假日仍有營位・夜間低溫 11°C", "車宿"),
-                LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給"),
-                LifeEventItem("週末藝文", "新竹巨城週末市集與展演", "週六日 11:00 - 20:00", "活動")
+                LifeEventItem(
+                    "即時氣象",
+                    "$district・$weatherSource",
+                    forecastSummary,
+                    if (cwaObs != null) "CWA" else "LIVE"
+                ),
+                LifeEventItem(
+                    "匯率速報",
+                    "今日美金／日圓即時參考匯率",
+                    "USD ${liveFx?.first ?: "32.50"}・JPY ${liveFx?.second ?: "0.208"}",
+                    if (liveFx != null) "LIVE" else "離線"
+                ),
+                LifeEventItem("空氣品質", "即時 AQI $aqiVal ($aqiLabel)", "PM2.5：${liveAqi?.second ?: 8} μg/m³", "環境"),
+                LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給")
             ),
             radioStations = builtInStations,
             lastUpdated = now,
-            isLiveApiConnected = false
+            isLiveApiConnected = isConnected
         )
     }
 
@@ -207,5 +432,9 @@ class OpenDataRepository {
             }
         }
         return result
+    }
+
+    companion object {
+        const val DEFAULT_CWA_KEY = "CWA-8FEB8AB0-DB8E-4902-BE68-31D012F02E9B"
     }
 }

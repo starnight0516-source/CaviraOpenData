@@ -72,6 +72,7 @@ data class RadioStation(
 
 data class EnvironmentStatus(
     val district: String,
+    val county: String,
     val tempC: Int,
     val weatherDesc: String,
     val rainProb: Int,
@@ -79,6 +80,8 @@ data class EnvironmentStatus(
     val aqiStatus: String,
     val pm25: Int,
     val uvIndex: String,
+    val weatherSource: String,
+    val forecastSummary: String,
     val fuel95: String,
     val usdRate: String,
     val jpyRate: String,
