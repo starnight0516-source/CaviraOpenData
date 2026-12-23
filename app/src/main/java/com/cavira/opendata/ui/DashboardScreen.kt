@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cavira.opendata.NavApp
 import com.cavira.opendata.data.OpenDataRepository
 import com.cavira.opendata.model.*
 import kotlinx.coroutines.launch
@@ -43,6 +44,8 @@ fun DashboardScreen(
     isRadioPlaying: Boolean,
     isRadioBuffering: Boolean,
     radioError: String?,
+    selectedNavApp: NavApp,
+    onSelectNavApp: (NavApp) -> Unit,
     onPlayStation: (RadioStation) -> Unit,
     onToggleRadio: () -> Unit,
     onStopRadio: () -> Unit,
@@ -54,6 +57,7 @@ fun DashboardScreen(
     var state by remember { mutableStateOf<DashboardState?>(null) }
     var activeTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
     var drivingSafeMode by remember { mutableStateOf(false) }
+    var showNavPicker by remember { mutableStateOf(false) }
 
     var customStations by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
     var playlistUrl by remember { mutableStateOf("") }
@@ -62,6 +66,56 @@ fun DashboardScreen(
 
     LaunchedEffect(Unit) {
         state = repository.loadDashboardData()
+    }
+
+    if (showNavPicker) {
+        AlertDialog(
+            onDismissRequest = { showNavPicker = false },
+            containerColor = Color(0xFF161B22),
+            title = { Text("選擇預設導航軟體", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NavApp.entries.forEach { app ->
+                        val isSelected = app == selectedNavApp
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isSelected) Color(0xFF0284C7) else Color(0xFF0E1117),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSelected) Color(0xFF38BDF8) else Color(0xFF262D38),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    onSelectNavApp(app)
+                                    showNavPicker = false
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                app.label,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            )
+                            if (isSelected) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNavPicker = false }) {
+                    Text("關閉", color = Color(0xFF38BDF8))
+                }
+            }
+        )
     }
 
     val configuration = LocalConfiguration.current
@@ -87,6 +141,8 @@ fun DashboardScreen(
                     allStations = allStations,
                     currentStation = currentStation,
                     isRadioPlaying = isRadioPlaying,
+                    selectedNavApp = selectedNavApp,
+                    onOpenNavPicker = { showNavPicker = true },
                     onPlayFirstRadio = {
                         val target = currentStation ?: allStations.first()
                         if (currentStation != null) onToggleRadio() else onPlayStation(target)
@@ -101,6 +157,7 @@ fun DashboardScreen(
                     allStations = allStations,
                     activeTab = activeTab,
                     drivingSafeMode = drivingSafeMode,
+                    selectedNavApp = selectedNavApp,
                     currentStation = currentStation,
                     isRadioPlaying = isRadioPlaying,
                     isRadioBuffering = isRadioBuffering,
@@ -130,6 +187,7 @@ fun DashboardScreen(
                         customStations = emptyList()
                         playlistMessage = "已清除外部清單，保留內建 30 台。"
                     },
+                    onOpenNavPicker = { showNavPicker = true },
                     onPlayStation = onPlayStation,
                     onToggleRadio = onToggleRadio,
                     onStopRadio = onStopRadio,
@@ -150,6 +208,7 @@ private fun FullPortraitProDashboard(
     allStations: List<RadioStation>,
     activeTab: DashboardTab,
     drivingSafeMode: Boolean,
+    selectedNavApp: NavApp,
     currentStation: RadioStation?,
     isRadioPlaying: Boolean,
     isRadioBuffering: Boolean,
@@ -160,6 +219,7 @@ private fun FullPortraitProDashboard(
     onPlaylistUrlChange: (String) -> Unit,
     onImportPlaylist: () -> Unit,
     onClearExternal: () -> Unit,
+    onOpenNavPicker: () -> Unit,
     onPlayStation: (RadioStation) -> Unit,
     onToggleRadio: () -> Unit,
     onStopRadio: () -> Unit,
@@ -178,6 +238,8 @@ private fun FullPortraitProDashboard(
         TopStatusBar(
             state = state,
             drivingSafeMode = drivingSafeMode,
+            selectedNavApp = selectedNavApp,
+            onOpenNavPicker = onOpenNavPicker,
             onToggleSafeMode = onToggleSafeMode,
             onRefresh = onRefresh
         )
@@ -202,7 +264,12 @@ private fun FullPortraitProDashboard(
                     onNavigate = onNavigate,
                     onSpeak = onSpeak
                 )
-                DashboardTab.EV_PARKING -> EvParkingTabContent(state = state, onNavigate = onNavigate)
+                DashboardTab.EV_PARKING -> EvParkingTabContent(
+                    state = state,
+                    selectedNavApp = selectedNavApp,
+                    onOpenNavPicker = onOpenNavPicker,
+                    onNavigate = onNavigate
+                )
                 DashboardTab.TRAFFIC -> TrafficTabContent(state = state, onSpeak = onSpeak)
                 DashboardTab.RADIO -> RadioTabContent(
                     stations = allStations,
@@ -294,6 +361,8 @@ private fun MiniRadioPlayerBar(
 private fun TopStatusBar(
     state: DashboardState,
     drivingSafeMode: Boolean,
+    selectedNavApp: NavApp,
+    onOpenNavPicker: () -> Unit,
     onToggleSafeMode: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -307,30 +376,36 @@ private fun TopStatusBar(
             .fillMaxWidth()
             .background(Color(0xFF161B22), RoundedCornerShape(16.dp))
             .border(1.dp, Color(0xFF262D38), RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(8.dp))
             Column {
-                Text("Cavira OpenData Pro", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text("${state.env.district}・更新 ${state.lastUpdated}", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+                Text("Cavira OpenData Pro", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                Text("${state.env.district}・導航:${selectedNavApp.label}", fontSize = 12.sp, color = Color(0xFF9CA3AF), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier
                     .background(Color(0xFF0E1117), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${state.env.tempC}°C", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(10.dp).clip(CircleShape).background(aqiColor))
+                Text("${state.env.tempC}°C", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.size(9.dp).clip(CircleShape).background(aqiColor))
                 Spacer(Modifier.width(4.dp))
-                Text("AQI ${state.env.aqi}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = aqiColor)
+                Text("${state.env.aqi}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = aqiColor)
+            }
+            IconButton(
+                onClick = onOpenNavPicker,
+                modifier = Modifier.background(Color(0xFF262D38), RoundedCornerShape(12.dp))
+            ) {
+                Icon(Icons.Default.Navigation, contentDescription = "選擇導航軟體", tint = Color(0xFF4ADE80))
             }
             IconButton(
                 onClick = onToggleSafeMode,
@@ -726,9 +801,27 @@ private fun RadioTabContent(
 }
 
 @Composable
-private fun EvParkingTabContent(state: DashboardState, onNavigate: (Double, Double, String) -> Unit) {
+private fun EvParkingTabContent(
+    state: DashboardState,
+    selectedNavApp: NavApp,
+    onOpenNavPicker: () -> Unit,
+    onNavigate: (Double, Double, String) -> Unit
+) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("⚡ 附近快充站（依距離排序）", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8)) }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("⚡ 附近快充站（依距離排序）", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                OutlinedButton(onClick = onOpenNavPicker) {
+                    Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(selectedNavApp.label, fontSize = 12.sp)
+                }
+            }
+        }
         items(state.chargers) { charger ->
             Card(
                 modifier = Modifier.fillMaxWidth().clickable { onNavigate(charger.lat, charger.lng, charger.name) },
@@ -949,6 +1042,8 @@ private fun CompactSplitDashboard(
     allStations: List<RadioStation>,
     currentStation: RadioStation?,
     isRadioPlaying: Boolean,
+    selectedNavApp: NavApp,
+    onOpenNavPicker: () -> Unit,
     onPlayFirstRadio: () -> Unit,
     onNavigate: (Double, Double, String) -> Unit,
     onSpeak: (String) -> Unit,
@@ -974,7 +1069,7 @@ private fun CompactSplitDashboard(
         )
         SplitCard(
             modifier = Modifier.weight(1f).fillMaxHeight(),
-            title = "最近快充",
+            title = "最近快充 (${selectedNavApp.label})",
             value = "${nearestCharger.available}/${nearestCharger.total} 空槍",
             sub = "${nearestCharger.name}・${nearestCharger.distanceKm}km",
             accent = Color(0xFF38BDF8),
@@ -1012,7 +1107,7 @@ private fun SplitCard(
             modifier = Modifier.fillMaxSize().padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(title, fontSize = 15.sp, color = Color(0xFF9CA3AF))
+            Text(title, fontSize = 14.sp, color = Color(0xFF9CA3AF), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Column {
                 Text(value, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1)
                 Text(sub, fontSize = 13.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)

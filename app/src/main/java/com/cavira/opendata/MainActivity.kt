@@ -51,7 +51,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
-                // 導航語音播畢，恢復廣播正常音量
                 player?.setVolume(1.0f, 1.0f)
                 if (resumeOnFocusGain && player != null && !player.isPlaying) {
                     runCatching {
@@ -62,11 +61,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // 導航語音播報中，自動壓低廣播音量至 25%（Audio Ducking）
                 player?.setVolume(0.25f, 0.25f)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // 暫時失去音訊焦點（例如來電或長語音），暫停並標記恢復
                 if (player != null && player.isPlaying) {
                     runCatching { player.pause() }
                     isRadioPlayingState.value = false
@@ -74,7 +71,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // 永久失去音訊焦點（例如切換到其他音樂 App）
                 hasAudioFocus = false
                 resumeOnFocusGain = false
                 if (player != null && player.isPlaying) {
