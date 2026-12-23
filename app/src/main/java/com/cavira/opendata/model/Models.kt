@@ -32,14 +32,16 @@ data class ParkingLot(
     val lng: Double
 )
 
-data class TrafficAlert(
-    val road: String,
-    val section: String,
-    val status: String,
-    val speedKmh: Int,
-    val detail: String,
-    val isSevere: Boolean,
-    val type: String = "事故"
+// 1968 / 導航王風格雙向車速路段模型
+data class RoadSection1968(
+    val roadName: String,
+    val roadGroup: String,     // "國道" | "省道" | "縣市"
+    val subGroup: String,      // 例："國1"、"國3"、"台68"、"新竹縣"、"新竹市"
+    val sectionName: String,
+    val kmRange: String,
+    val northSpeed: Int,
+    val southSpeed: Int,
+    val eventNote: String = ""
 )
 
 data class TravelTimeItem(
@@ -51,10 +53,12 @@ data class TravelTimeItem(
 data class CctvFeed(
     val id: String,
     val title: String,
+    val category: String,      // "國道" | "省道" | "縣市"
+    val subGroup: String,
     val location: String,
     val speedText: String,
     val status: String,
-    val snapshotUrl: String
+    val streamUrl: String
 )
 
 data class FinanceItem(
@@ -111,7 +115,7 @@ data class EnvironmentStatus(
 
 data class DashboardState(
     val env: EnvironmentStatus,
-    val alerts: List<TrafficAlert>,
+    val roadSections: List<RoadSection1968>,
     val chargers: List<ChargerStation>,
     val parkingLots: List<ParkingLot>,
     val travelTimes: List<TravelTimeItem>,
@@ -120,5 +124,6 @@ data class DashboardState(
     val lifeItems: List<LifeEventItem>,
     val radioStations: List<RadioStation>,
     val lastUpdated: String,
-    val isLiveApiConnected: Boolean = false
+    val isLiveApiConnected: Boolean = false,
+    val tdxStatusText: String = "備援清單"
 )

@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.cavira.opendata.data.OpenDataRepository
+import com.cavira.opendata.data.TaiwanTownships
 import com.cavira.opendata.model.RadioStation
 import com.cavira.opendata.ui.DashboardScreen
 import java.util.Locale
@@ -57,13 +58,13 @@ class MainActivity : ComponentActivity() {
     private var lngState = mutableStateOf(120.9675)
     private var districtState = mutableStateOf("新竹市北區")
     private var countyState = mutableStateOf("新竹市")
+    private var townshipState = mutableStateOf("北區")
+    private var isManualLocationState = mutableStateOf(false)
 
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
-        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
+        if (perms[Manifest.permission.ACCESS_FINE_LOCATION] == true || perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
             fetchLastKnownLocation()
         }
     }
@@ -75,16 +76,11 @@ class MainActivity : ComponentActivity() {
                 hasAudioFocus = true
                 player?.setVolume(1.0f, 1.0f)
                 if (resumeOnFocusGain && player != null && !player.isPlaying) {
-                    runCatching {
-                        player.start()
-                        isRadioPlayingState.value = true
-                    }
+                    runCatching { player.start(); isRadioPlayingState.value = true }
                     resumeOnFocusGain = false
                 }
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                player?.setVolume(0.25f, 0.25f)
-            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.25f, 0.25f)
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (player != null && player.isPlaying) {
                     runCatching { player.pause() }
@@ -93,8 +89,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                resumeOnFocusGain = false
+                hasAudioFocus = false; resumeOnFocusGain = false
                 if (player != null && player.isPlaying) {
                     runCatching { player.pause() }
                     isRadioPlayingState.value = false
@@ -106,12 +101,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
         val prefs = getSharedPreferences("cavira_prefs", Context.MODE_PRIVATE)
         selectedNavAppState.value = NavApp.fromId(prefs.getString("nav_app", NavApp.GOOGLE_MAPS.id))
-        cwaApiKeyState.value = prefs.getString("cwa_api_key", OpenDataRepository.DEFAULT_CWA_KEY)
-            ?.ifBlank { OpenDataRepository.DEFAULT_CWA_KEY } ?: OpenDataRepository.DEFAULT_CWA_KEY
-
+        cwaApiKeyState.value = prefs.getString("cwa_api_key", OpenDataRepository.DEFAULT_CWA_KEY)?.ifBlank { OpenDataRepository.DEFAULT_CWA_KEY } ?: OpenDataRepository.DEFAULT_CWA_KEY
         requestLocationIfNeeded()
 
         setContent {
@@ -134,15 +126,30 @@ class MainActivity : ComponentActivity() {
                     cwaApiKey = cwaApiKeyState.value,
                     currentDistrict = districtState.value,
                     currentCounty = countyState.value,
+                    currentTownship = townshipState.value,
+                    isManualLocation = isManualLocationState.value,
                     currentLat = latState.value,
                     currentLng = lngState.value,
+                    onSelectTownship = { county, township ->
+                        isManualLocationState.value = true
+                        countyState.value = county
+                        townshipState.value = township
+                        districtState.value = "$county$township"
+                        val coord = TaiwanTownships.countyCoords[county] ?: (24.8138 to 120.9675)
+                        latState.value = coord.first
+                        lngState.value = coord.second
+                    },
+                    onResetToGps = {
+                        isManualLocationState.value = false
+                        requestLocationIfNeeded()
+                    },
                     onSaveCwaKey = { key ->
                         val cleaned = key.trim().ifBlank { OpenDataRepository.DEFAULT_CWA_KEY }
                         cwaApiKeyState.value = cleaned
                         prefs.edit().putString("cwa_api_key", cleaned).apply()
                         Toast.makeText(this, "已儲存中央氣象署授權碼", Toast.LENGTH_SHORT).show()
                     },
-                    onRefreshLocation = { requestLocationIfNeeded() },
+                    onRefreshLocation = { if (!isManualLocationState.value) requestLocationIfNeeded() },
                     onSelectNavApp = { app ->
                         selectedNavAppState.value = app
                         prefs.edit().putString("nav_app", app.id).apply()
@@ -159,71 +166,48 @@ class MainActivity : ComponentActivity() {
     private fun requestLocationIfNeeded() {
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (fine || coarse) {
-            fetchLastKnownLocation()
-        } else {
-            locationPermissionLauncher.launch(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-            )
-        }
+        if (fine || coarse) fetchLastKnownLocation()
+        else locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
     @SuppressLint("MissingPermission")
     private fun fetchLastKnownLocation() {
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
         var best: Location? = null
-        for (p in providers) {
+        for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)) {
             val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
-            if (best == null || loc.time > best.time) {
-                best = loc
-            }
+            if (best == null || loc.time > best.time) best = loc
         }
         best?.let { loc ->
-            latState.value = loc.latitude
-            lngState.value = loc.longitude
+            latState.value = loc.latitude; lngState.value = loc.longitude
             runCatching {
                 @Suppress("DEPRECATION")
-                val addrs = Geocoder(this, Locale.TAIWAN).getFromLocation(loc.latitude, loc.longitude, 1)
-                val addr = addrs?.firstOrNull()
+                val addr = Geocoder(this, Locale.TAIWAN).getFromLocation(loc.latitude, loc.longitude, 1)?.firstOrNull()
                 if (addr != null) {
-                    val admin = addr.adminArea ?: ""
-                    val locality = addr.locality ?: addr.subAdminArea ?: ""
-                    val sub = addr.subLocality ?: ""
-                    val countyName = admin.ifBlank { locality }.ifBlank { "新竹市" }
-                    countyState.value = countyName
-                    districtState.value = "$countyName${sub.ifBlank { locality }}".ifBlank { countyName }
+                    val rawCounty = (addr.adminArea ?: addr.locality ?: "").replace("台", "臺").ifBlank { "新竹市" }
+                    val sub = (addr.subLocality ?: addr.locality ?: "北區").ifBlank { "北區" }
+                    countyState.value = rawCounty
+                    townshipState.value = sub
+                    districtState.value = "$rawCounty$sub"
                 }
             }
         }
     }
 
     private fun requestRadioAudioFocus(): Boolean {
-        val playbackAttributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(playbackAttributes)
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                .build()
-            audioFocusRequest = req
-            audioManager.requestAudioFocus(req)
+        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs).setAcceptsDelayedFocusGain(true).setOnAudioFocusChangeListener(audioFocusChangeListener).build().also { audioFocusRequest = it; }.let { audioManager.requestAudioFocus(it) }
         } else {
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(audioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
         }
-        hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        return hasAudioFocus
+        return (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED).also { hasAudioFocus = it }
     }
 
     private fun abandonRadioAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }; audioFocusRequest = null
         } else {
             @Suppress("DEPRECATION")
             audioManager.abandonAudioFocus(audioFocusChangeListener)
@@ -231,143 +215,57 @@ class MainActivity : ComponentActivity() {
         hasAudioFocus = false
     }
 
-    private fun applySplitScreenFlags(intent: Intent): Intent {
-        return intent.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-        }
+    private fun applySplitScreenFlags(intent: Intent): Intent = intent.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
     }
 
     private fun launchNavigation(lat: Double, lng: Double, label: String) {
-        val encodedLabel = Uri.encode(label)
+        val encoded = Uri.encode(label)
         val launched = when (selectedNavAppState.value) {
-            NavApp.GOOGLE_MAPS -> {
-                tryStart(
-                    applySplitScreenFlags(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$lat,$lng($encodedLabel)")).apply {
-                            setPackage("com.google.android.apps.maps")
-                        }
-                    )
-                )
+            NavApp.GOOGLE_MAPS -> tryStart(applySplitScreenFlags(Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$lat,$lng($encoded)")).apply { setPackage("com.google.android.apps.maps") }))
+            NavApp.NAVIKING -> listOf("com.kingwaytek.naviking", "com.kingwaytek.naviking3d", "com.kingwaytek.naviking.a", "com.kingwaytek.navikingn5").any { pkg ->
+                tryStart(applySplitScreenFlags(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng($encoded)")).apply { setPackage(pkg) }))
             }
-            NavApp.NAVIKING -> {
-                listOf("com.kingwaytek.naviking", "com.kingwaytek.naviking3d", "com.kingwaytek.naviking.a", "com.kingwaytek.navikingn5").any { pkg ->
-                    tryStart(
-                        applySplitScreenFlags(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng($encodedLabel)")).apply {
-                                setPackage(pkg)
-                            }
-                        )
-                    )
-                }
-            }
-            NavApp.AMAP -> {
-                tryStart(
-                    applySplitScreenFlags(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("androidamap://navi?sourceApplication=CaviraOpenData&poiname=$encodedLabel&lat=$lat&lon=$lng&dev=0&style=2")).apply {
-                            setPackage("com.autonavi.minimap")
-                        }
-                    )
-                ) || tryStart(
-                    applySplitScreenFlags(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("amapuri://route/plan/?dlat=$lat&dlon=$lng&dname=$encodedLabel&dev=0&t=0")).apply {
-                            setPackage("com.autonavi.minimap")
-                        }
-                    )
-                )
-            }
+            NavApp.AMAP -> tryStart(applySplitScreenFlags(Intent(Intent.ACTION_VIEW, Uri.parse("androidamap://navi?sourceApplication=CaviraOpenData&poiname=$encoded&lat=$lat&lon=$lng&dev=0&style=2")).apply { setPackage("com.autonavi.minimap") }))
+                || tryStart(applySplitScreenFlags(Intent(Intent.ACTION_VIEW, Uri.parse("amapuri://route/plan/?dlat=$lat&dlon=$lng&dname=$encoded&dev=0&t=0")).apply { setPackage("com.autonavi.minimap") }))
         }
-
         if (!launched) {
-            val fallback = applySplitScreenFlags(
-                Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng($encodedLabel)"))
-            )
-            if (!tryStart(fallback)) {
-                Toast.makeText(this, "找不到可用的導航 App", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "未偵測到「${selectedNavAppState.value.label}」，已改用系統預設導航", Toast.LENGTH_SHORT).show()
-            }
+            val fallback = applySplitScreenFlags(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng($encoded)")))
+            if (!tryStart(fallback)) Toast.makeText(this, "找不到可用的導航 App", Toast.LENGTH_SHORT).show()
+            else Toast.makeText(this, "未偵測到「${selectedNavAppState.value.label}」，已改用系統預設導航", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun tryStart(intent: Intent): Boolean = runCatching { startActivity(intent) }.isSuccess
 
     private fun playRadioStation(station: RadioStation) {
-        if (currentStationState.value?.id == station.id && isRadioPlayingState.value) {
-            stopRadio()
-            return
-        }
-        releasePlayer()
-        currentStationState.value = station
-        isRadioBufferingState.value = true
-        isRadioPlayingState.value = false
-        radioErrorState.value = null
-        resumeOnFocusGain = false
+        if (currentStationState.value?.id == station.id && isRadioPlayingState.value) { stopRadio(); return }
+        releasePlayer(); currentStationState.value = station; isRadioBufferingState.value = true; isRadioPlayingState.value = false; radioErrorState.value = null; resumeOnFocusGain = false
         requestRadioAudioFocus()
-
         try {
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).setUsage(AudioAttributes.USAGE_MEDIA).build())
-                setVolume(1.0f, 1.0f)
-                setDataSource(station.streamUrl)
-                setOnPreparedListener {
-                    it.start()
-                    isRadioBufferingState.value = false
-                    isRadioPlayingState.value = true
-                }
-                setOnErrorListener { _, _, _ ->
-                    isRadioBufferingState.value = false
-                    isRadioPlayingState.value = false
-                    radioErrorState.value = "「${station.name}」串流暫時無法連線，請切換其他電台"
-                    true
-                }
+                setVolume(1.0f, 1.0f); setDataSource(station.streamUrl)
+                setOnPreparedListener { it.start(); isRadioBufferingState.value = false; isRadioPlayingState.value = true }
+                setOnErrorListener { _, _, _ -> isRadioBufferingState.value = false; isRadioPlayingState.value = false; radioErrorState.value = "「${station.name}」串流暫時無法連線"; true }
                 prepareAsync()
             }
         } catch (e: Exception) {
-            isRadioBufferingState.value = false
-            isRadioPlayingState.value = false
-            radioErrorState.value = "無法開啟串流：${e.localizedMessage ?: "未知錯誤"}"
+            isRadioBufferingState.value = false; isRadioPlayingState.value = false; radioErrorState.value = "無法開啟串流：${e.localizedMessage ?: "未知錯誤"}"
         }
     }
 
     private fun toggleRadioPlayback() {
         val player = mediaPlayer
         if (player != null) {
-            if (player.isPlaying) {
-                player.pause()
-                isRadioPlayingState.value = false
-                resumeOnFocusGain = false
-            } else {
-                requestRadioAudioFocus()
-                player.setVolume(1.0f, 1.0f)
-                player.start()
-                isRadioPlayingState.value = true
-            }
-        } else {
-            currentStationState.value?.let { playRadioStation(it) }
-        }
+            if (player.isPlaying) { player.pause(); isRadioPlayingState.value = false; resumeOnFocusGain = false }
+            else { requestRadioAudioFocus(); player.setVolume(1.0f, 1.0f); player.start(); isRadioPlayingState.value = true }
+        } else currentStationState.value?.let { playRadioStation(it) }
     }
 
-    private fun stopRadio() {
-        releasePlayer()
-        abandonRadioAudioFocus()
-        isRadioPlayingState.value = false
-        isRadioBufferingState.value = false
-        radioErrorState.value = null
-        resumeOnFocusGain = false
-    }
+    private fun stopRadio() { releasePlayer(); abandonRadioAudioFocus(); isRadioPlayingState.value = false; isRadioBufferingState.value = false; radioErrorState.value = null; resumeOnFocusGain = false }
 
-    private fun releasePlayer() {
-        mediaPlayer?.let {
-            runCatching { if (it.isPlaying) it.stop() }
-            runCatching { it.reset() }
-            runCatching { it.release() }
-        }
-        mediaPlayer = null
-    }
+    private fun releasePlayer() { mediaPlayer?.let { runCatching { if (it.isPlaying) it.stop() }; runCatching { it.reset() }; runCatching { it.release() } }; mediaPlayer = null }
 
-    override fun onDestroy() {
-        releasePlayer()
-        abandonRadioAudioFocus()
-        super.onDestroy()
-    }
+    override fun onDestroy() { releasePlayer(); abandonRadioAudioFocus(); super.onDestroy() }
 }
