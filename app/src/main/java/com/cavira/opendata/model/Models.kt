@@ -1,0 +1,100 @@
+package com.cavira.opendata.model
+
+data class ChargerStation(
+    val name: String,
+    val connectorInfo: String,
+    val available: Int,
+    val total: Int,
+    val distanceKm: Double,
+    val powerKw: Int,
+    val feePerKwh: String,
+    val lat: Double,
+    val lng: Double
+)
+
+data class ParkingLot(
+    val name: String,
+    val available: Int,
+    val total: Int,
+    val feePerHour: String,
+    val distanceKm: Double,
+    val lat: Double,
+    val lng: Double
+)
+
+data class TrafficAlert(
+    val road: String,
+    val section: String,
+    val status: String,
+    val speedKmh: Int,
+    val detail: String,
+    val isSevere: Boolean
+)
+
+data class TravelTimeItem(
+    val route: String,
+    val minutes: Int,
+    val status: String
+)
+
+data class CctvFeed(
+    val id: String,
+    val title: String,
+    val location: String,
+    val speedText: String,
+    val status: String,
+    val snapshotUrl: String
+)
+
+data class FinanceItem(
+    val symbol: String,
+    val name: String,
+    val value: String,
+    val change: String,
+    val isUp: Boolean
+)
+
+data class LifeEventItem(
+    val category: String,
+    val title: String,
+    val subtitle: String,
+    val tag: String
+)
+
+data class RadioStation(
+    val id: String,
+    val name: String,
+    val freqOrTag: String,
+    val category: String,
+    val streamUrl: String,
+    val isExternal: Boolean = false
+)
+
+data class EnvironmentStatus(
+    val district: String,
+    val tempC: Int,
+    val weatherDesc: String,
+    val rainProb: Int,
+    val aqi: Int,
+    val aqiStatus: String,
+    val pm25: Int,
+    val uvIndex: String,
+    val fuel95: String,
+    val usdRate: String,
+    val jpyRate: String,
+    val trashTime: String
+)
+
+data class DashboardState(
+    val env: EnvironmentStatus,
+    val alerts: List<TrafficAlert>,
+    val chargers: List<ChargerStation>,
+    val parkingLots: List<ParkingLot>,
+    val travelTimes: List<TravelTimeItem>,
+    val cctvFeeds: List<CctvFeed>,
+    val financeItems: List<FinanceItem>,
+    val lifeItems: List<LifeEventItem>,
+    val radioStations: List<RadioStation>,
+    val lastUpdated: String,
+    val isLiveApiConnected: Boolean = false
+)
