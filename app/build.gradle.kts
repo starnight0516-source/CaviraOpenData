@@ -12,8 +12,8 @@ android {
         applicationId = "com.cavira.opendata"
         minSdk = 28
         targetSdk = 35
-        versionCode = 21
-        versionName = "6.8.0-Pro-LiveOnly-Insets"
+        versionCode = 22
+        versionName = "6.9.0-Pro-Logo"
     }
 
     buildFeatures {
