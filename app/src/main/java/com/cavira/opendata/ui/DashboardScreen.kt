@@ -322,7 +322,15 @@ fun DashboardScreen(
                 )
                 Box(Modifier.weight(1f)) {
                     when (activeTab) {
-                        MainTab.NAV_SEARCH -> PlaceSearchStudioTab(repository, selectedNavApp, onNavigate)
+                        MainTab.NAV_SEARCH -> PlaceSearchStudioTab(
+                            repository = repository,
+                            selectedNavApp = selectedNavApp,
+                            currentLat = currentLat,
+                            currentLng = currentLng,
+                            tempC = currentState.env.tempC,
+                            chargers = currentState.chargers,
+                            onNavigate = onNavigate
+                        )
                         MainTab.CHARGING -> ChargingStudioTab(currentState.chargers, onNavigate)
                         MainTab.PARKING -> ParkingStudioTab(currentState.parkingLots, currentState.env.county, onNavigate)
                         MainTab.TRAFFIC -> Traffic1968StyleTab(currentState.roadSections, currentState.travelTimes, currentState.tdxStatusText)
@@ -1178,6 +1186,10 @@ private fun HeaderActionIcon(icon: ImageVector, tint: Color, onClick: () -> Unit
 private fun PlaceSearchStudioTab(
     repository: OpenDataRepository,
     selectedNavApp: NavApp,
+    currentLat: Double,
+    currentLng: Double,
+    tempC: Int,
+    chargers: List<ChargerStation>,
     onNavigate: (Double, Double, String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1185,12 +1197,37 @@ private fun PlaceSearchStudioTab(
     var isSearching by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<List<PlaceSearchResult>>(emptyList()) }
+
+    // Foxtron CAVIRA Emerge (82.7 kWh LFP) 雙模式電耗與行程規劃狀態
+    var startSocPct by remember { mutableStateOf(90) }
+    var selectedDest by remember { mutableStateOf<PlaceSearchResult?>(null) }
+    val batteryKwh = 82.7
+    val baseKmPerKwh = 5.38 // 日常實測 ~445 km 基準
+    val tempFactor = when {
+        tempC >= 30 -> 0.92 // 高溫冷氣負載
+        tempC <= 14 -> 0.90 // 低溫暖氣負載
+        else -> 1.00
+    }
+    val liveKmPerKwh = baseKmPerKwh * tempFactor
+    val liveKwhPer100Km = 100.0 / liveKmPerKwh
+    val estTotalRangeKm = (batteryKwh * liveKmPerKwh).toInt()
+
+    fun calcDistKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+            kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) *
+            kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
+        return r * 2 * kotlin.math.asin(kotlin.math.sqrt(a))
+    }
+
     val quickSpots = remember {
         listOf(
             PlaceSearchResult("竹北高鐵站", "新竹縣竹北市高鐵七路", 24.8084, 121.0402),
             PlaceSearchResult("新竹巨城購物中心", "新竹市東區中央路229號", 24.8099, 120.9749),
-            PlaceSearchResult("新竹科學園區", "新竹市東區新安路2號", 24.7819, 121.0063),
-            PlaceSearchResult("湖口服務區", "新竹縣湖口鄉榮光路", 24.8726, 121.0315)
+            PlaceSearchResult("台中麗寶 / 國1沿線", "台中市后里區福容路", 24.3248, 120.6976),
+            PlaceSearchResult("安平東東鮮蝦餅", "台南市安平區安平路", 22.9985, 120.1636)
         )
     }
 
@@ -1208,6 +1245,91 @@ private fun PlaceSearchStudioTab(
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 雙模式電耗卡片：沒設導航 -> 只秀即時電耗預估；有設導航 -> 計算抵達 SOC 與充電建議
+        val dest = selectedDest
+        if (dest == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CaviraTheme.BgSurface, RoundedCornerShape(14.dp))
+                    .border(1.dp, CaviraTheme.AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("⚡ CAVIRA 即時電耗預估", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                    Text("氣溫 ${tempC}°C", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(String.format("%.2f km/kWh", liveKmPerKwh), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = CaviraTheme.AccentEmerald)
+                    Text(String.format("%.1f kWh/100km", liveKwhPer100Km), fontSize = 16.sp, color = CaviraTheme.TextPrimary)
+                    Text("滿電約 $estTotalRangeKm km", fontSize = 16.sp, color = CaviraTheme.TextSecondary)
+                }
+                Text("點選下方目的地即可自動試算抵達電量與充電站規劃", fontSize = 14.sp, color = CaviraTheme.TextMuted)
+            }
+        } else {
+            // 路線距離估計係數 1.25（直線距離轉實際公路里程近似值）
+            val roadDistKm = (calcDistKm(currentLat, currentLng, dest.lat, dest.lng) * 1.25).coerceAtLeast(1.0)
+            val estUseKwh = roadDistKm / liveKmPerKwh
+            val estUsePct = (estUseKwh / batteryKwh * 100.0).toInt()
+            val arriveSoc = (startSocPct - estUsePct).coerceAtLeast(0)
+            val needCharge = arriveSoc <= 20
+            val badgeColor = when {
+                arriveSoc >= 25 -> CaviraTheme.AccentEmerald
+                arriveSoc >= 16 -> CaviraTheme.AccentAmber
+                else -> CaviraTheme.AccentRose
+            }
+            val recCharger = chargers.minByOrNull { calcDistKm(currentLat, currentLng, it.lat, it.lng) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CaviraTheme.BgSurface, RoundedCornerShape(14.dp))
+                    .border(1.5.dp, badgeColor.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("行程：${dest.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { selectedDest = null }) { Text("清除行程", fontSize = 14.sp, color = CaviraTheme.TextSecondary) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("出發 $startSocPct% → 抵達約 $arriveSoc%", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = badgeColor)
+                    Text("約 ${roadDistKm.toInt()} km / 耗 ${estUsePct}%", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("出發電量：", fontSize = 14.sp, color = CaviraTheme.TextSecondary)
+                    listOf(100, 90, 80, 60, 40).forEach { soc ->
+                        StudioTogglePill("$soc%", startSocPct == soc, CaviraTheme.AccentCyan) { startSocPct = soc }
+                    }
+                }
+                if (needCharge) {
+                    val chargeMsg = if (recCharger != null) {
+                        "建議補電：中途停靠「${recCharger.name}」（約 ${recCharger.distanceKm} km），充至 80%（約 20~25 分）"
+                    } else {
+                        "抵達電量偏低（≤20%），建議先開啟充電分頁尋找沿途快充站"
+                    }
+                    Text("⚠ $chargeMsg", fontSize = 15.sp, color = CaviraTheme.AccentAmber)
+                } else {
+                    Text("✓ 電量充足，可直接分屏導航前往目的地", fontSize = 15.sp, color = CaviraTheme.AccentEmerald)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onNavigate(dest.lat, dest.lng, dest.name) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CaviraTheme.AccentBlue)
+                    ) { Text("導航目的地", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+                    if (needCharge && recCharger != null) {
+                        Button(
+                            onClick = { onNavigate(recCharger.lat, recCharger.lng, recCharger.name) },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = CaviraTheme.AccentEmerald)
+                        ) { Text("導航充電站", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.Black) }
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1216,7 +1338,7 @@ private fun PlaceSearchStudioTab(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("輸入地點或地址（例：竹北高鐵）", fontSize = 16.sp, color = CaviraTheme.TextMuted) },
+                placeholder = { Text("輸入地點或地址（例：台南安平）", fontSize = 16.sp, color = CaviraTheme.TextMuted) },
                 leadingIcon = { Icon(Icons.Default.Place, null, tint = CaviraTheme.AccentCyan, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 modifier = Modifier
@@ -1234,28 +1356,16 @@ private fun PlaceSearchStudioTab(
                 Text(if (isSearching) "搜尋中" else "搜尋", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CaviraTheme.BgElevated, RoundedCornerShape(10.dp))
-                .border(1.dp, CaviraTheme.BorderSubtle, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("點擊結果後，將以分屏方式開啟「${selectedNavApp.label}」", fontSize = 15.sp, color = CaviraTheme.AccentCyan)
-            Text("相鄰視窗", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentEmerald)
-        }
         if (errorMsg != null) {
             Text(errorMsg!!, fontSize = 16.sp, color = CaviraTheme.AccentRose, modifier = Modifier.padding(horizontal = 4.dp))
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (results.isNotEmpty()) {
-                item { Text("搜尋結果（${results.size} 筆）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
-                items(results) { place -> PlaceResultRow(place, selectedNavApp) { onNavigate(place.lat, place.lng, place.name) } }
+                item { Text("搜尋結果（點選計算電耗並分屏導航）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                items(results) { place -> PlaceResultRow(place, selectedNavApp) { selectedDest = place } }
             } else {
-                item { Text("常用快捷地點", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
-                items(quickSpots) { place -> PlaceResultRow(place, selectedNavApp) { onNavigate(place.lat, place.lng, place.name) } }
+                item { Text("常用快捷地點（點選試算電耗）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                items(quickSpots) { place -> PlaceResultRow(place, selectedNavApp) { selectedDest = place } }
             }
         }
     }
