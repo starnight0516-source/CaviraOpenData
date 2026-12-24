@@ -96,6 +96,18 @@ class OpenDataRepository {
         CctvFeed("txg_twblvd", "台中 台灣大道", "縣市", "臺中市", "台中市・朝馬段", "36 km/h", "車多", "https://twipcam.com/cam/taichung-blvd")
     )
 
+    
+    private val localFallbackChargers: List<ChargerStation> = listOf(
+        ChargerStation("新竹嘉豐國小地下停車場", "U-POWER / 縣府", "新竹縣竹北市嘉豐五路一段59號", "J1772 15/17", 15, 17, 0.4, 7, "8 元/度", 24.8129, 121.0319, false),
+        ChargerStation("新竹豐邑喜來登大飯店", "EVOASIS / 喜來登", "新竹縣竹北市光明六路東一段265號B3", "J1772、Type 2", 9, 9, 0.5, 11, "7.7 元/度", 24.8211, 121.0229, false),
+        ChargerStation("星舟x城市車旅_竹北P9(停四勝利停車場)", "星舟快充", "新竹縣竹北市勝利二路169號", "CCS1、CCS2", 17, 18, 0.5, 180, "依系統公告為準", 24.8245, 121.0281, false),
+        ChargerStation("星舟x城市車旅_竹北中興公園停車場", "星舟快充", "新竹縣竹北市福興東路二段31-2號", "CCS1、CCS2", 5, 6, 0.6, 120, "依時段或方案", 24.8172, 121.0265, false),
+        ChargerStation("國道湖口服務區 (北向)", "EVOASIS", "新竹縣湖口鄉榮光路", "CCS1、CCS2", 6, 10, 6.2, 180, "9.5 元/度", 24.8726, 121.0315, false),
+        ChargerStation("新竹大遠百地下充電站", "iCharging", "新竹市西大路323號", "CCS1、CCS2", 2, 4, 7.1, 60, "7.5 元/度", 24.8016, 120.9648, false),
+        ChargerStation("新竹科學園區科技生活館", "TAIL", "新竹市東區工業東二路1號", "CCS1、CCS2", 4, 6, 5.4, 180, "9.0 元/度", 24.7819, 121.0063, false),
+        ChargerStation("台南中華西路超級綠洲", "EVOASIS", "臺南市中西區中華西路二段", "CCS1、CCS2", 6, 8, 220.0, 360, "8.4 元/度", 22.9935, 120.1862, false)
+    )
+
     private val fallbackParkingLots: List<ParkingLot> = listOf(
         ParkingLot("新竹市文化局地下停車場", "新竹市東大路二段", 248, 350, "$30/hr", 0.8, 24.8152, 120.9693, false),
         ParkingLot("府後地下停車場", "新竹市府後街", 42, 180, "$40/hr", 1.2, 24.8078, 120.9698, false),
@@ -345,7 +357,9 @@ class OpenDataRepository {
 
         val mergedCctvs = if (tdxCctvs.isNotEmpty()) tdxCctvs + builtInCctvFeeds.filter { it.category != "國道" } else builtInCctvFeeds
         val mergedSections = if (tdxSections.isNotEmpty()) tdxSections + builtInRoadSections.filter { it.roadGroup != "國道" } else builtInRoadSections
-        val mergedParking = tdxParking
+        val mergedParking = if (tdxParking.isNotEmpty()) tdxParking else fallbackParkingLots.map { p ->
+            p.copy(distanceKm = ((haversineKm(lat, lng, p.lat, p.lng) * 10).roundToInt()) / 10.0)
+        }.sortedBy { it.distanceKm }
 
         val tdxStatus = when {
             tdxParking.any { it.isLive } || tdxCctvs.isNotEmpty() || tdxSections.isNotEmpty() -> "TDX Live（8分快取）"
@@ -400,7 +414,9 @@ class OpenDataRepository {
         DashboardState(
             env = EnvironmentStatus(district, normCounty, tempC, humidityPct, windKmh, weatherDesc, rainProb, aqiVal, aqiLabel, liveAqi?.second ?: 8, if (rainProb >= 50) "低量級" else "中量級", weatherSource, forecastSummary, hourlyList, "32.7", liveFx?.first ?: "32.50", liveFx?.second ?: "0.208", "今晚 19:15 清運"),
             roadSections = mergedSections,
-            chargers = tdxChargers,
+            chargers = if (tdxChargers.isNotEmpty()) tdxChargers else localFallbackChargers.map { c ->
+                c.copy(distanceKm = ((haversineKm(lat, lng, c.lat, c.lng) * 10).roundToInt()) / 10.0)
+            }.sortedBy { it.distanceKm },
             parkingLots = mergedParking,
             travelTimes = listOf(
                 TravelTimeItem("台北 ⇄ 新竹", 52, "順暢"),

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "竹北停四勝利停車場",
+    "address": "新竹縣竹北市勝利二路169號",
+    "available": 86,
+    "total": 220,
+    "feePerHour": "$20/hr",
+    "lat": 24.8245,
+    "lng": 121.0281,
+    "county": "新竹縣"
+  },
+  {
+    "name": "嘉豐國小地下停車場",
+    "address": "新竹縣竹北市嘉豐五路一段59號",
+    "available": 112,
+    "total": 260,
+    "feePerHour": "$20/hr",
+    "lat": 24.8129,
+    "lng": 121.0319,
+    "county": "新竹縣"
+  },
+  {
+    "name": "竹北中興公園停車場",
+    "address": "新竹縣竹北市福興東路二段31-2號",
+    "available": 48,
+    "total": 140,
+    "feePerHour": "$20/hr",
+    "lat": 24.8172,
+    "lng": 121.0265,
+    "county": "新竹縣"
+  },
+  {
+    "name": "新竹高鐵站P1停車場",
+    "address": "新竹縣竹北市高鐵七路",
+    "available": 135,
+    "total": 450,
+    "feePerHour": "$30/hr",
+    "lat": 24.8084,
+    "lng": 121.0402,
+    "county": "新竹縣"
+  },
+  {
+    "name": "新竹市文化局地下停車場",
+    "address": "新竹市東大路二段",
+    "available": 248,
+    "total": 350,
+    "feePerHour": "$30/hr",
+    "lat": 24.8152,
+    "lng": 120.9693,
+    "county": "新竹市"
+  },
+  {
+    "name": "巨城購物中心停車場",
+    "address": "新竹市中央路229號",
+    "available": 186,
+    "total": 1200,
+    "feePerHour": "$60/hr",
+    "lat": 24.8099,
+    "lng": 120.9749,
+    "county": "新竹市"
+  }
+]
