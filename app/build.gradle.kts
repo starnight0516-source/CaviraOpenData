@@ -12,8 +12,8 @@ android {
         applicationId = "com.cavira.opendata"
         minSdk = 28
         targetSdk = 35
-        versionCode = 23
-        versionName = "7.0.0-Pro-EVRange"
+        versionCode = 24
+        versionName = "7.1.0-Pro-LiveFix"
     }
 
     buildFeatures {

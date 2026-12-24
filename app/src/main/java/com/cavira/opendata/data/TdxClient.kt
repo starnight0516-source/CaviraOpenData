@@ -101,10 +101,10 @@ class TdxClient(
         }.getOrNull()
     }
 
-    suspend fun fetchFreewayCctvs(forceRefresh: Boolean = false): List<CctvFeed> = withContext(Dispatchers.IO) {
+    suspend fun fetchFreewayCctvs(forceRefresh: Boolean = false, nearLat: Double = 24.815, nearLng: Double = 121.035): List<CctvFeed> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedCctvs.isNotEmpty() && now - cctvFetchedAtMs < ttlMs) return@withContext cachedCctvs
-        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=30&%24format=JSON"
+        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=120&%24format=JSON"
         val raw = tdxGet(url) ?: return@withContext cachedCctvs
         runCatching {
             val arr = extractArray(raw, "CCTVs")
@@ -187,7 +187,7 @@ class TdxClient(
         lng: Double,
         forceRefresh: Boolean = false
     ): List<ParkingLot> = withContext(Dispatchers.IO) {
-        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "Hsinchu"
+        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "HsinchuCounty"
         val now = System.currentTimeMillis()
         parkingCache[cityCode]?.let { cached ->
             if (!forceRefresh && now - cached.fetchedAtMs < ttlMs) return@withContext cached.list
@@ -263,7 +263,7 @@ class TdxClient(
         lng: Double,
         forceRefresh: Boolean = false
     ): List<ChargerStation> = withContext(Dispatchers.IO) {
-        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "Hsinchu"
+        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "HsinchuCounty"
         val now = System.currentTimeMillis()
         chargerCache[cityCode]?.let { cached ->
             if (!forceRefresh && now - cached.fetchedAtMs < ttlMs) return@withContext cached.list

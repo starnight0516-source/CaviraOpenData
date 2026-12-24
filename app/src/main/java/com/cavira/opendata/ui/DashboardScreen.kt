@@ -115,13 +115,32 @@ fun DashboardScreen(
     var isSyncingPlaylist by remember { mutableStateOf(false) }
     var playlistMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(currentDistrict, currentCounty, currentTownship, currentLat, currentLng, cwaApiKey) {
+    // 支援改查其他地點的查詢座標/縣市覆寫（null 代表嚴格依目前定位）
+    var overrideQuery by remember { mutableStateOf<PlaceSearchResult?>(null) }
+    val effectiveLat = overrideQuery?.lat ?: currentLat
+    val effectiveLng = overrideQuery?.lng ?: currentLng
+    val effectiveCounty = overrideQuery?.let { p ->
+        when {
+            p.address.contains("新竹縣") || p.name.contains("竹北") || p.name.contains("湖口") -> "新竹縣"
+            p.address.contains("新竹市") || p.name.contains("巨城") || p.name.contains("科學園區") -> "新竹市"
+            p.address.contains("臺南") || p.address.contains("台南") || p.name.contains("安平") -> "臺南市"
+            p.address.contains("臺中") || p.address.contains("台中") -> "臺中市"
+            p.address.contains("高雄") -> "高雄市"
+            p.address.contains("桃園") -> "桃園市"
+            p.address.contains("臺北") || p.address.contains("台北") -> "臺北市"
+            else -> currentCounty
+        }
+    } ?: currentCounty
+    val effectiveTownship = overrideQuery?.name ?: currentTownship
+    val effectiveDistrict = if (overrideQuery != null) "查：${overrideQuery!!.name}" else currentDistrict
+
+    LaunchedEffect(effectiveDistrict, effectiveCounty, effectiveTownship, effectiveLat, effectiveLng, cwaApiKey) {
         state = repository.loadDashboardData(
-            district = currentDistrict,
-            county = currentCounty,
-            township = currentTownship,
-            lat = currentLat,
-            lng = currentLng,
+            district = effectiveDistrict,
+            county = effectiveCounty,
+            township = effectiveTownship,
+            lat = effectiveLat,
+            lng = effectiveLng,
             cwaApiKey = cwaApiKey,
             forceTdxRefresh = false
         )
@@ -309,11 +328,11 @@ fun DashboardScreen(
                         onRefreshLocation()
                         scope.launch {
                             state = repository.loadDashboardData(
-                                district = currentDistrict,
-                                county = currentCounty,
-                                township = currentTownship,
-                                lat = currentLat,
-                                lng = currentLng,
+                                district = effectiveDistrict,
+                                county = effectiveCounty,
+                                township = effectiveTownship,
+                                lat = effectiveLat,
+                                lng = effectiveLng,
                                 cwaApiKey = cwaApiKey,
                                 forceTdxRefresh = true
                             )
@@ -325,14 +344,29 @@ fun DashboardScreen(
                         MainTab.NAV_SEARCH -> PlaceSearchStudioTab(
                             repository = repository,
                             selectedNavApp = selectedNavApp,
-                            currentLat = currentLat,
-                            currentLng = currentLng,
+                            currentLat = effectiveLat,
+                            currentLng = effectiveLng,
                             tempC = currentState.env.tempC,
                             chargers = currentState.chargers,
+                            onNavigate = onNavigate,
+                            onSetQueryPlace = { overrideQuery = it }
+                        )
+                        MainTab.CHARGING -> ChargingStudioTab(
+                            chargers = currentState.chargers,
+                            countyName = currentState.env.county,
+                            overridePlace = overrideQuery,
+                            onSelectPlace = { overrideQuery = it },
+                            onResetToGps = { overrideQuery = null },
                             onNavigate = onNavigate
                         )
-                        MainTab.CHARGING -> ChargingStudioTab(currentState.chargers, onNavigate)
-                        MainTab.PARKING -> ParkingStudioTab(currentState.parkingLots, currentState.env.county, onNavigate)
+                        MainTab.PARKING -> ParkingStudioTab(
+                            lots = currentState.parkingLots,
+                            countyName = currentState.env.county,
+                            overridePlace = overrideQuery,
+                            onSelectPlace = { overrideQuery = it },
+                            onResetToGps = { overrideQuery = null },
+                            onNavigate = onNavigate
+                        )
                         MainTab.TRAFFIC -> Traffic1968StyleTab(currentState.roadSections, currentState.travelTimes, currentState.tdxStatusText)
                         MainTab.CCTV -> LiveCctvWallTab(currentState.cctvFeeds, currentState.tdxStatusText)
                         MainTab.WEATHER -> WeatherIosAnimatedTab(
@@ -411,6 +445,9 @@ fun DashboardScreen(
 private fun ParkingStudioTab(
     lots: List<ParkingLot>,
     countyName: String,
+    overridePlace: PlaceSearchResult?,
+    onSelectPlace: (PlaceSearchResult) -> Unit,
+    onResetToGps: () -> Unit,
     onNavigate: (Double, Double, String) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -444,8 +481,16 @@ private fun ParkingStudioTab(
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StudioTogglePill(if (overridePlace == null) "📍目前定位" else "📍回定位", overridePlace == null, CaviraTheme.AccentEmerald) { onResetToGps() }
+            listOf(
+                PlaceSearchResult("竹北高鐵", "新竹縣竹北市", 24.8084, 121.0402),
+                PlaceSearchResult("新竹巨城", "新竹市東區", 24.8099, 120.9749),
+                PlaceSearchResult("台南安平", "臺南市安平區", 22.9985, 120.1636)
+            ).forEach { spot ->
+                StudioTogglePill("改查:${spot.name}", overridePlace?.name == spot.name, CaviraTheme.AccentCyan) { onSelectPlace(spot) }
+            }
             listOf(3.0 to "3 km內", 5.0 to "5 km內", 999.0 to "全$countyName").forEach { (r, label) ->
-                StudioTogglePill(label, radiusKm == r, CaviraTheme.AccentCyan) { radiusKm = r }
+                StudioTogglePill(label, radiusKm == r, CaviraTheme.AccentAmber) { radiusKm = r }
             }
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,6 +850,9 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                     )
                     Text(activeCam.speedText, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
                 }
+                val html = remember(activeCam.streamUrl) {
+                    """<html><body style="margin:0;padding:0;background:#000;display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;overflow:hidden;"><img src="${activeCam.streamUrl}" style="width:100%;height:100%;object-fit:contain;" /></body></html>"""
+                }
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
@@ -812,14 +860,13 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                             settings.javaScriptEnabled = true
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
-                            loadUrl(activeCam.streamUrl)
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
                     update = { webView ->
-                        if (webView.url != activeCam.streamUrl) {
-                            webView.loadUrl(activeCam.streamUrl)
-                        }
+                        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                     }
                 )
             }
@@ -1190,7 +1237,8 @@ private fun PlaceSearchStudioTab(
     currentLng: Double,
     tempC: Int,
     chargers: List<ChargerStation>,
-    onNavigate: (Double, Double, String) -> Unit
+    onNavigate: (Double, Double, String) -> Unit,
+    onSetQueryPlace: (PlaceSearchResult) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -1362,7 +1410,12 @@ private fun PlaceSearchStudioTab(
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (results.isNotEmpty()) {
                 item { Text("搜尋結果（點選計算電耗並分屏導航）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
-                items(results) { place -> PlaceResultRow(place, selectedNavApp) { selectedDest = place } }
+                items(results) { place ->
+                    PlaceResultRow(place, selectedNavApp) {
+                        selectedDest = place
+                        onSetQueryPlace(place)
+                    }
+                }
             } else {
                 item { Text("常用快捷地點（點選試算電耗）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
                 items(quickSpots) { place -> PlaceResultRow(place, selectedNavApp) { selectedDest = place } }
@@ -1404,7 +1457,14 @@ private fun PlaceResultRow(place: PlaceSearchResult, selectedNavApp: NavApp, onC
 }
 
 @Composable
-private fun ChargingStudioTab(chargers: List<ChargerStation>, onNavigate: (Double, Double, String) -> Unit) {
+private fun ChargingStudioTab(
+    chargers: List<ChargerStation>,
+    countyName: String,
+    overridePlace: PlaceSearchResult?,
+    onSelectPlace: (PlaceSearchResult) -> Unit,
+    onResetToGps: () -> Unit,
+    onNavigate: (Double, Double, String) -> Unit
+) {
     var searchQuery by remember { mutableStateOf("") }
     var onlyAvailable by remember { mutableStateOf(false) }
     val filtered = remember(chargers, searchQuery, onlyAvailable) {
@@ -1431,7 +1491,24 @@ private fun ChargingStudioTab(chargers: List<ChargerStation>, onNavigate: (Doubl
             )
             StudioTogglePill("只看可用", onlyAvailable, CaviraTheme.AccentEmerald) { onlyAvailable = !onlyAvailable }
         }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StudioTogglePill(if (overridePlace == null) "📍目前定位" else "📍回定位", overridePlace == null, CaviraTheme.AccentEmerald) { onResetToGps() }
+            listOf(
+                PlaceSearchResult("竹北高鐵", "新竹縣竹北市", 24.8084, 121.0402),
+                PlaceSearchResult("新竹巨城", "新竹市東區", 24.8099, 120.9749),
+                PlaceSearchResult("台南安平", "臺南市安平區", 22.9985, 120.1636)
+            ).forEach { spot ->
+                StudioTogglePill("改查:${spot.name}", overridePlace?.name == spot.name, CaviraTheme.AccentCyan) { onSelectPlace(spot) }
+            }
+        }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (filtered.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("$countyName 目前無 TDX 充電站資料，可改查其他地點或點右上角重整", fontSize = 18.sp, color = CaviraTheme.TextSecondary)
+                    }
+                }
+            }
             items(filtered) { st ->
                 val isAvail = st.available > 0
                 val statusColor = if (isAvail) CaviraTheme.AccentEmerald else CaviraTheme.AccentRose

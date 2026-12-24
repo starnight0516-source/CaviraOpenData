@@ -150,7 +150,13 @@ class OpenDataRepository {
 
     private fun normalizeCountyName(rawCounty: String): String {
         val c = rawCounty.replace("台", "臺").trim()
-        return TaiwanTownships.allCounties.firstOrNull { c.contains(it) || c.startsWith(it.take(2)) } ?: "新竹市"
+        if (c.contains("新竹縣")) return "新竹縣"
+        if (c.contains("新竹市")) return "新竹市"
+        if (c.contains("嘉義縣")) return "嘉義縣"
+        if (c.contains("嘉義市")) return "嘉義市"
+        return TaiwanTownships.allCounties.firstOrNull { c.contains(it) }
+            ?: TaiwanTownships.allCounties.firstOrNull { c.startsWith(it.take(2)) }
+            ?: "新竹縣"
     }
 
     private data class CwaObsResult(val tempC: Int, val humidityPct: Int, val windKmh: Int, val weatherDesc: String, val source: String)
@@ -332,7 +338,7 @@ class OpenDataRepository {
         val cwaObs = fetchCwaObservation(activeKey, lat, lng)
         val omPair = fetchOpenMeteoHourlyAndFallback(lat, lng)
 
-        val tdxCctvs = tdxClient.fetchFreewayCctvs(forceRefresh = forceTdxRefresh)
+        val tdxCctvs = tdxClient.fetchFreewayCctvs(forceRefresh = forceTdxRefresh, nearLat = lat, nearLng = lng)
         val tdxSections = tdxClient.fetchFreewayLiveSections(forceRefresh = forceTdxRefresh)
         val tdxParking = tdxClient.fetchCityParkingLots(normCounty, lat, lng, forceRefresh = forceTdxRefresh)
         val tdxChargers = tdxClient.fetchCityChargers(normCounty, lat, lng, forceRefresh = forceTdxRefresh)
@@ -405,7 +411,7 @@ class OpenDataRepository {
             cctvFeeds = mergedCctvs,
             financeItems = if (liveFinance.isNotEmpty()) liveFinance else fallbackFinance,
             lifeItems = listOf(
-                LifeEventItem("TDX 狀態", tdxStatus, "停車 ${mergedParking.size} 處・已啟用 8 分鐘智慧快取", "TDX"),
+                LifeEventItem("TDX 狀態", "$tdxStatus（$normCounty）", "停車 ${mergedParking.size} 處・充電 ${tdxChargers.size} 處", "TDX"),
                 LifeEventItem("匯率速報", "今日美金／日圓即時參考匯率", "USD ${liveFx?.first ?: "32.50"}・JPY ${liveFx?.second ?: "0.208"}", if (liveFx != null) "LIVE" else "離線"),
                 LifeEventItem("空氣品質", "即時 AQI $aqiVal ($aqiLabel)", "PM2.5：${liveAqi?.second ?: 8} μg/m³", "環境"),
                 LifeEventItem("涼適點補給", "附近冷氣 / 飲水 / 廁所補給點", "距離 5 處內可免費使用", "補給")
