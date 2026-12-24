@@ -335,10 +335,11 @@ class OpenDataRepository {
         val tdxCctvs = tdxClient.fetchFreewayCctvs(forceRefresh = forceTdxRefresh)
         val tdxSections = tdxClient.fetchFreewayLiveSections(forceRefresh = forceTdxRefresh)
         val tdxParking = tdxClient.fetchCityParkingLots(normCounty, lat, lng, forceRefresh = forceTdxRefresh)
+        val tdxChargers = tdxClient.fetchCityChargers(normCounty, lat, lng, forceRefresh = forceTdxRefresh)
 
         val mergedCctvs = if (tdxCctvs.isNotEmpty()) tdxCctvs + builtInCctvFeeds.filter { it.category != "國道" } else builtInCctvFeeds
         val mergedSections = if (tdxSections.isNotEmpty()) tdxSections + builtInRoadSections.filter { it.roadGroup != "國道" } else builtInRoadSections
-        val mergedParking = if (tdxParking.isNotEmpty()) tdxParking else fallbackParkingLots
+        val mergedParking = tdxParking
 
         val tdxStatus = when {
             tdxParking.any { it.isLive } || tdxCctvs.isNotEmpty() || tdxSections.isNotEmpty() -> "TDX Live（8分快取）"
@@ -393,12 +394,7 @@ class OpenDataRepository {
         DashboardState(
             env = EnvironmentStatus(district, normCounty, tempC, humidityPct, windKmh, weatherDesc, rainProb, aqiVal, aqiLabel, liveAqi?.second ?: 8, if (rainProb >= 50) "低量級" else "中量級", weatherSource, forecastSummary, hourlyList, "32.7", liveFx?.first ?: "32.50", liveFx?.second ?: "0.208", "今晚 19:15 清運"),
             roadSections = mergedSections,
-            chargers = listOf(
-                ChargerStation("國道湖口服務區 (北向)", "EVOASIS", "新竹縣湖口鄉", "CCS1 4/6・CCS2 2/4", 6, 10, 2.5, 180, "$9.5/度", 24.8726, 121.0315),
-                ChargerStation("竹北喜來登超充站", "U-POWER", "新竹縣竹北市光明六路", "CCS1 2/2・CCS2 1/2", 3, 4, 3.5, 360, "$8.8/度", 24.8211, 121.0229),
-                ChargerStation("新竹大遠百地下充電站", "iCharging", "新竹市西大路", "CCS1 1/2・CCS2 1/2", 2, 4, 1.9, 60, "$7.5/度", 24.8016, 120.9648),
-                ChargerStation("新竹科學園區科技生活館", "TAIL", "新竹市東區工業東二路", "CCS1 0/4・CCS2 0/2", 0, 6, 6.2, 180, "$9.0/度", 24.7819, 121.0063)
-            ),
+            chargers = tdxChargers,
             parkingLots = mergedParking,
             travelTimes = listOf(
                 TravelTimeItem("台北 ⇄ 新竹", 52, "順暢"),

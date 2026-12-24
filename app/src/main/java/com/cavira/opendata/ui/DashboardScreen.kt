@@ -140,12 +140,12 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("選擇縣市與鄉鎮", color = CaviraTheme.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("選擇縣市與鄉鎮", color = CaviraTheme.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     TextButton(onClick = {
                         onResetToGps()
                         showTownshipPicker = false
                     }) {
-                        Text("自動定位", color = CaviraTheme.AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("自動定位", color = CaviraTheme.AccentEmerald, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             },
@@ -154,7 +154,7 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("1. 選擇縣市", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                    Text("1. 選擇縣市", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -179,14 +179,14 @@ fun DashboardScreen(
                             ) {
                                 Text(
                                     c,
-                                    fontSize = 12.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     color = Color.White
                                 )
                             }
                         }
                     }
-                    Text("2. 選擇鄉鎮市區（$pickerCounty）", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                    Text("2. 選擇鄉鎮市區（$pickerCounty）", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                     val towns = TaiwanTownships.townshipsByCounty[pickerCounty] ?: emptyList()
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 260.dp),
@@ -220,7 +220,7 @@ fun DashboardScreen(
                                     ) {
                                         Text(
                                             t,
-                                            fontSize = 12.sp,
+                                            fontSize = 16.sp,
                                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
                                             color = if (isCur) CaviraTheme.AccentCyan else Color.White,
                                             maxLines = 1
@@ -248,7 +248,7 @@ fun DashboardScreen(
             title = { Text("中央氣象署 CWA 授權碼", color = CaviraTheme.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("已內建預設授權碼，如需更換可於下方修改。", color = CaviraTheme.TextSecondary, fontSize = 13.sp)
+                    Text("已內建預設授權碼，如需更換可於下方修改。", color = CaviraTheme.TextSecondary, fontSize = 17.sp)
                     OutlinedTextField(
                         value = keyDraft,
                         onValueChange = { keyDraft = it },
@@ -281,6 +281,8 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF0C1220), CaviraTheme.BgDeep)))
+            .navigationBarsPadding()
+            .imePadding()
     ) {
         val currentState = state
         if (currentState == null) {
@@ -405,9 +407,11 @@ private fun ParkingStudioTab(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var onlyAvailable by remember { mutableStateOf(false) }
-    val filtered = remember(lots, searchQuery, onlyAvailable) {
+    var radiusKm by remember { mutableStateOf(5.0) } // 預設 5km，可切換 3km / 5km / 全縣市(999.0)
+    val filtered = remember(lots, searchQuery, onlyAvailable, radiusKm) {
         lots.filter {
-            (!onlyAvailable || it.available > 0) &&
+            it.distanceKm <= radiusKm &&
+                (!onlyAvailable || it.available > 0) &&
                 (searchQuery.isBlank() || it.name.contains(searchQuery, true) || it.address.contains(searchQuery, true))
         }
     }
@@ -420,18 +424,30 @@ private fun ParkingStudioTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("搜尋 $countyName 停車場", fontSize = 12.sp, color = CaviraTheme.TextMuted) },
+                placeholder = { Text("搜尋 $countyName 停車場", fontSize = 16.sp, color = CaviraTheme.TextMuted) },
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .height(64.dp),
                 shape = RoundedCornerShape(12.dp)
             )
             StudioTogglePill("只看有位", onlyAvailable, CaviraTheme.AccentEmerald) {
                 onlyAvailable = !onlyAvailable
             }
         }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(3.0 to "3 km內", 5.0 to "5 km內", 999.0 to "全$countyName").forEach { (r, label) ->
+                StudioTogglePill(label, radiusKm == r, CaviraTheme.AccentCyan) { radiusKm = r }
+            }
+        }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (filtered.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("目前範圍內無 TDX 即時停車場資料，請放寬距離或點右上角重整", fontSize = 18.sp, color = CaviraTheme.TextSecondary)
+                    }
+                }
+            }
             items(filtered) { lot ->
                 val isAvail = lot.available > 0
                 val statusColor = if (isAvail) CaviraTheme.AccentEmerald else CaviraTheme.AccentRose
@@ -452,7 +468,7 @@ private fun ParkingStudioTab(
                         ) {
                             Text(
                                 lot.name,
-                                fontSize = 14.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CaviraTheme.TextPrimary,
                                 maxLines = 1,
@@ -464,20 +480,20 @@ private fun ParkingStudioTab(
                                         .background(CaviraTheme.AccentEmerald.copy(alpha = 0.2f), RoundedCornerShape(5.dp))
                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                 ) {
-                                    Text("TDX即時", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentEmerald)
+                                    Text("TDX即時", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentEmerald)
                                 }
                             }
                         }
                         Text(
                             "${lot.address} • ${lot.distanceKm} km",
-                            fontSize = 11.sp,
+                            fontSize = 15.sp,
                             color = CaviraTheme.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             lot.feePerHour,
-                            fontSize = 10.sp,
+                            fontSize = 14.sp,
                             color = CaviraTheme.TextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -492,7 +508,7 @@ private fun ParkingStudioTab(
                     ) {
                         Text(
                             if (lot.total > 0) "${lot.available}/${lot.total}" else if (isAvail) "${lot.available} 空" else "滿位",
-                            fontSize = 12.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = statusColor
                         )
@@ -545,7 +561,7 @@ private fun Traffic1968StyleTab(
             }
             Text(
                 if (tdxStatus.contains("Live")) "TDX 8分快取" else "備援",
-                fontSize = 10.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (tdxStatus.contains("Live")) CaviraTheme.AccentEmerald else CaviraTheme.TextMuted
             )
@@ -575,7 +591,7 @@ private fun Traffic1968StyleTab(
                     ) {
                         Text(
                             sub,
-                            fontSize = 11.sp,
+                            fontSize = 15.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                             color = if (selected) CaviraTheme.AccentEmerald else CaviraTheme.TextSecondary
                         )
@@ -596,13 +612,13 @@ private fun Traffic1968StyleTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(tt.route, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
+                        Text(tt.route, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
                         Box(
                             modifier = Modifier
                                 .background(color.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text("${tt.minutes} 分・${tt.status}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color)
+                            Text("${tt.minutes} 分・${tt.status}", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = color)
                         }
                     }
                 }
@@ -616,9 +632,9 @@ private fun Traffic1968StyleTab(
                     .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("北上 / 東向", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.width(74.dp))
-                Text("路段與里程", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.weight(1f), maxLines = 1)
-                Text("南下 / 西向", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.width(74.dp))
+                Text("北上 / 東向", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.width(96.dp))
+                Text("路段與里程", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.weight(1f), maxLines = 1)
+                Text("南下 / 西向", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary, modifier = Modifier.width(96.dp))
             }
             val filtered = remember(sections, category, subFilter) {
                 sections.filter { it.roadGroup == category && (subFilter == "全部" || it.subGroup == subFilter) }
@@ -642,34 +658,34 @@ private fun Traffic1968StyleTab(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .width(68.dp)
+                                    .width(92.dp)
                                     .background(nCol.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
                                     .border(1.dp, nCol.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                     .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("${sec.northSpeed} km", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = nCol)
+                                Text("${sec.northSpeed} km", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = nCol)
                             }
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(sec.roadName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
-                                Text(sec.sectionName, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sec.kmRange, fontSize = 10.sp, color = CaviraTheme.TextMuted)
+                                Text(sec.roadName, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                                Text(sec.sectionName, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sec.kmRange, fontSize = 14.sp, color = CaviraTheme.TextMuted)
                             }
                             Spacer(Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(68.dp)
+                                    .width(92.dp)
                                     .background(sCol.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
                                     .border(1.dp, sCol.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                     .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("${sec.southSpeed} km", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = sCol)
+                                Text("${sec.southSpeed} km", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = sCol)
                             }
                         }
                         if (sec.eventNote.isNotEmpty()) {
-                            Text("⚠ ${sec.eventNote}", fontSize = 11.sp, color = CaviraTheme.AccentAmber, modifier = Modifier.padding(horizontal = 4.dp))
+                            Text("⚠ ${sec.eventNote}", fontSize = 15.sp, color = CaviraTheme.AccentAmber, modifier = Modifier.padding(horizontal = 4.dp))
                         }
                     }
                 }
@@ -714,7 +730,7 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
             }
             Text(
                 if (tdxStatus.contains("Live")) "TDX LIVE" else "公開鏡頭",
-                fontSize = 10.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (tdxStatus.contains("Live")) CaviraTheme.AccentEmerald else CaviraTheme.TextMuted
             )
@@ -746,7 +762,7 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                 ) {
                     Text(
                         sub,
-                        fontSize = 11.sp,
+                        fontSize = 15.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         color = if (selected) CaviraTheme.AccentEmerald else CaviraTheme.TextSecondary
                     )
@@ -773,13 +789,13 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                 ) {
                     Text(
                         "● LIVE  ${activeCam.title}（${activeCam.location}）",
-                        fontSize = 12.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = CaviraTheme.AccentEmerald,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(activeCam.speedText, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                    Text(activeCam.speedText, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
                 }
                 AndroidView(
                     factory = { ctx ->
@@ -814,8 +830,8 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(cam.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
-                        Text("${cam.location}・${cam.speedText}", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                        Text(cam.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
+                        Text("${cam.location}・${cam.speedText}", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                     }
                     Box(
                         modifier = Modifier
@@ -824,7 +840,7 @@ private fun LiveCctvWallTab(feeds: List<CctvFeed>, tdxStatus: String) {
                     ) {
                         Text(
                             if (isPlaying) "播放中" else "切換",
-                            fontSize = 11.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isPlaying) CaviraTheme.AccentEmerald else CaviraTheme.AccentCyan
                         )
@@ -950,7 +966,7 @@ private fun WeatherIosAnimatedTab(
                                     .clickable { sceneOverride = sc }
                                     .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
-                                Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = Color.White)
+                                Text(label, fontSize = 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = Color.White)
                             }
                         }
                     }
@@ -962,7 +978,7 @@ private fun WeatherIosAnimatedTab(
                                     .clickable(onClick = onResetToGps)
                                     .padding(horizontal = 8.dp, vertical = 5.dp)
                             ) {
-                                Text("📍切回定位", fontSize = 10.sp, color = CaviraTheme.AccentEmerald, fontWeight = FontWeight.Bold)
+                                Text("📍切回定位", fontSize = 14.sp, color = CaviraTheme.AccentEmerald, fontWeight = FontWeight.Bold)
                             }
                         }
                         Box(
@@ -972,7 +988,7 @@ private fun WeatherIosAnimatedTab(
                                 .clickable(onClick = onOpenCwaDialog),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Tune, "CWA", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Tune, "CWA", tint = Color.White, modifier = Modifier.size(22.dp))
                         }
                     }
                 }
@@ -993,12 +1009,12 @@ private fun WeatherIosAnimatedTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(env.district, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Text(env.district, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         Icon(Icons.Default.ArrowDropDown, "選擇鄉鎮", tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                     Text("${env.tempC}°", fontSize = 70.sp, fontWeight = FontWeight.Thin, color = Color.White, lineHeight = 74.sp)
-                    Text(env.weatherDesc, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.92f))
-                    Text("降雨機率 ${env.rainProb}%  •  濕度 ${env.humidityPct}%  •  風速 ${env.windKmh} km/h", fontSize = 12.sp, color = Color.White.copy(alpha = 0.80f))
+                    Text(env.weatherDesc, fontSize = 22.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.92f))
+                    Text("降雨機率 ${env.rainProb}%  •  濕度 ${env.humidityPct}%  •  風速 ${env.windKmh} km/h", fontSize = 16.sp, color = Color.White.copy(alpha = 0.80f))
                 }
             }
             item {
@@ -1010,7 +1026,7 @@ private fun WeatherIosAnimatedTab(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("每 3 小時預報", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.78f))
+                    Text("每 3 小時預報", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.78f))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1023,10 +1039,10 @@ private fun WeatherIosAnimatedTab(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(h.timeLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.85f))
-                                Text("${h.tempC}°", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                                Text(h.weatherDesc, fontSize = 10.sp, color = Color.White.copy(alpha = 0.78f), maxLines = 1)
-                                Text("${h.rainProb}%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7DD3FC))
+                                Text(h.timeLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.85f))
+                                Text("${h.tempC}°", fontSize = 23.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                Text(h.weatherDesc, fontSize = 14.sp, color = Color.White.copy(alpha = 0.78f), maxLines = 1)
+                                Text("${h.rainProb}%", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7DD3FC))
                             }
                         }
                     }
@@ -1046,8 +1062,8 @@ private fun WeatherIosAnimatedTab(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(env.forecastSummary, fontSize = 13.sp, color = Color.White)
-                    Text("來源：${env.weatherSource}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f))
+                    Text(env.forecastSummary, fontSize = 17.sp, color = Color.White)
+                    Text("來源：${env.weatherSource}", fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
                 }
             }
         }
@@ -1069,9 +1085,9 @@ private fun GlassMetricCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(title, fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
-        Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(subtitle, fontSize = 11.sp, color = Color.White.copy(alpha = 0.78f), maxLines = 1)
+        Text(title, fontSize = 15.sp, color = Color.White.copy(alpha = 0.72f))
+        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subtitle, fontSize = 15.sp, color = Color.White.copy(alpha = 0.78f), maxLines = 1)
     }
 }
 
@@ -1118,14 +1134,14 @@ private fun StudioHeaderBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(env.district, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Icon(Icons.Default.ArrowDropDown, null, tint = CaviraTheme.AccentCyan, modifier = Modifier.size(16.dp))
+                    Text(env.district, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.ArrowDropDown, null, tint = CaviraTheme.AccentCyan, modifier = Modifier.size(22.dp))
                     Box(
                         modifier = Modifier
                             .background(CaviraTheme.AccentCyan.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
-                        Text("${env.tempC}°C ${env.weatherDesc}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = CaviraTheme.AccentCyan)
+                        Text("${env.tempC}°C ${env.weatherDesc}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = CaviraTheme.AccentCyan)
                     }
                 }
                 Row(
@@ -1133,7 +1149,7 @@ private fun StudioHeaderBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(aqiColor))
-                    Text("${if (isManualLocation) "手動" else "定位"}・AQI ${env.aqi}・更新 $lastUpdated", fontSize = 10.sp, color = CaviraTheme.TextSecondary, maxLines = 1)
+                    Text("${if (isManualLocation) "手動" else "定位"}・AQI ${env.aqi}・更新 $lastUpdated", fontSize = 14.sp, color = CaviraTheme.TextSecondary, maxLines = 1)
                 }
             }
         }
@@ -1200,7 +1216,7 @@ private fun PlaceSearchStudioTab(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("輸入地點或地址（例：竹北高鐵）", fontSize = 12.sp, color = CaviraTheme.TextMuted) },
+                placeholder = { Text("輸入地點或地址（例：竹北高鐵）", fontSize = 16.sp, color = CaviraTheme.TextMuted) },
                 leadingIcon = { Icon(Icons.Default.Place, null, tint = CaviraTheme.AccentCyan, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 modifier = Modifier
@@ -1215,7 +1231,7 @@ private fun PlaceSearchStudioTab(
                 colors = ButtonDefaults.buttonColors(containerColor = CaviraTheme.AccentBlue),
                 modifier = Modifier.height(52.dp)
             ) {
-                Text(if (isSearching) "搜尋中" else "搜尋", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(if (isSearching) "搜尋中" else "搜尋", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
             }
         }
         Row(
@@ -1227,18 +1243,18 @@ private fun PlaceSearchStudioTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("點擊結果後，將以分屏方式開啟「${selectedNavApp.label}」", fontSize = 11.sp, color = CaviraTheme.AccentCyan)
-            Text("相鄰視窗", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentEmerald)
+            Text("點擊結果後，將以分屏方式開啟「${selectedNavApp.label}」", fontSize = 15.sp, color = CaviraTheme.AccentCyan)
+            Text("相鄰視窗", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentEmerald)
         }
         if (errorMsg != null) {
-            Text(errorMsg!!, fontSize = 12.sp, color = CaviraTheme.AccentRose, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(errorMsg!!, fontSize = 16.sp, color = CaviraTheme.AccentRose, modifier = Modifier.padding(horizontal = 4.dp))
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (results.isNotEmpty()) {
-                item { Text("搜尋結果（${results.size} 筆）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                item { Text("搜尋結果（${results.size} 筆）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
                 items(results) { place -> PlaceResultRow(place, selectedNavApp) { onNavigate(place.lat, place.lng, place.name) } }
             } else {
-                item { Text("常用快捷地點", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                item { Text("常用快捷地點", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
                 items(quickSpots) { place -> PlaceResultRow(place, selectedNavApp) { onNavigate(place.lat, place.lng, place.name) } }
             }
         }
@@ -1258,8 +1274,8 @@ private fun PlaceResultRow(place: PlaceSearchResult, selectedNavApp: NavApp, onC
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(place.address, fontSize = 12.sp, color = CaviraTheme.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(place.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(place.address, fontSize = 16.sp, color = CaviraTheme.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(10.dp))
         Box(
@@ -1270,8 +1286,8 @@ private fun PlaceResultRow(place: PlaceSearchResult, selectedNavApp: NavApp, onC
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("分屏導航", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
-                Text(selectedNavApp.label, fontSize = 9.sp, color = CaviraTheme.TextSecondary)
+                Text("分屏導航", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                Text(selectedNavApp.label, fontSize = 14.sp, color = CaviraTheme.TextSecondary)
             }
         }
     }
@@ -1296,11 +1312,11 @@ private fun ChargingStudioTab(chargers: List<ChargerStation>, onNavigate: (Doubl
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("搜尋站名、營運商", fontSize = 12.sp, color = CaviraTheme.TextMuted) },
+                placeholder = { Text("搜尋站名、營運商", fontSize = 16.sp, color = CaviraTheme.TextMuted) },
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .height(64.dp),
                 shape = RoundedCornerShape(12.dp)
             )
             StudioTogglePill("只看可用", onlyAvailable, CaviraTheme.AccentEmerald) { onlyAvailable = !onlyAvailable }
@@ -1320,9 +1336,9 @@ private fun ChargingStudioTab(chargers: List<ChargerStation>, onNavigate: (Doubl
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("${st.operator}・${st.name}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${st.powerKw} kW • ${st.feePerKwh} • ${st.distanceKm} km", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
-                        Text(st.connectorInfo, fontSize = 11.sp, color = CaviraTheme.TextMuted)
+                        Text("${st.operator}・${st.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${st.powerKw} kW • ${st.feePerKwh} • ${st.distanceKm} km", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
+                        Text(st.connectorInfo, fontSize = 15.sp, color = CaviraTheme.TextMuted)
                     }
                     Box(
                         modifier = Modifier
@@ -1330,7 +1346,7 @@ private fun ChargingStudioTab(chargers: List<ChargerStation>, onNavigate: (Doubl
                             .border(1.dp, statusColor.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text(if (isAvail) "${st.available}/${st.total}" else "滿槍", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = statusColor)
+                        Text(if (isAvail) "${st.available}/${st.total}" else "滿槍", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = statusColor)
                     }
                 }
             }
@@ -1365,7 +1381,7 @@ private fun MoreStudioTab(
                 Triple("台股財經", "加權 / ETF / 匯率", Icons.Default.ShowChart) to MoreToolView.FINANCE
             )
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item { Text("延伸工具", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                item { Text("延伸工具", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         tools.forEach { (meta, target) ->
@@ -1381,14 +1397,14 @@ private fun MoreStudioTab(
                             ) {
                                 Icon(meta.third, null, tint = CaviraTheme.AccentCyan, modifier = Modifier.size(22.dp))
                                 Column {
-                                    Text(meta.first, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
-                                    Text(meta.second, fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                                    Text(meta.first, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
+                                    Text(meta.second, fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                                 }
                             }
                         }
                     }
                 }
-                item { Text("系統與生活速報", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
+                item { Text("系統與生活速報", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextSecondary) }
                 items(state.lifeItems) { item ->
                     Row(
                         modifier = Modifier
@@ -1400,10 +1416,10 @@ private fun MoreStudioTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
-                            Text(item.subtitle, fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                            Text(item.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
+                            Text(item.subtitle, fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                         }
-                        Text(item.tag, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                        Text(item.tag, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
                     }
                 }
             }
@@ -1412,7 +1428,7 @@ private fun MoreStudioTab(
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "← 返回工具選單",
-                    fontSize = 12.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = CaviraTheme.AccentCyan,
                     modifier = Modifier.clickable { onChangeView(MoreToolView.MENU) }
@@ -1440,7 +1456,7 @@ private fun MoreStudioTab(
                 item {
                     Text(
                         "← 返回工具選單",
-                        fontSize = 12.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = CaviraTheme.AccentCyan,
                         modifier = Modifier.clickable { onChangeView(MoreToolView.MENU) }
@@ -1457,9 +1473,9 @@ private fun MoreStudioTab(
                                     .border(1.dp, CaviraTheme.BorderSubtle, RoundedCornerShape(12.dp))
                                     .padding(12.dp)
                             ) {
-                                Text("${fin.name} (${fin.symbol})", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
-                                Text(fin.value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = CaviraTheme.TextPrimary)
-                                Text(fin.change, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = changeColor)
+                                Text("${fin.name} (${fin.symbol})", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
+                                Text(fin.value, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = CaviraTheme.TextPrimary)
+                                Text(fin.change, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = changeColor)
                             }
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -1530,7 +1546,7 @@ private fun RadioInlineStudio(
                     OutlinedTextField(
                         value = playlistUrl,
                         onValueChange = onPlaylistUrlChange,
-                        placeholder = { Text("貼上 .m3u 或 .json 網址", fontSize = 12.sp) },
+                        placeholder = { Text("貼上 .m3u 或 .json 網址", fontSize = 16.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1540,22 +1556,22 @@ private fun RadioInlineStudio(
                             enabled = !isSyncingPlaylist && playlistUrl.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (isSyncingPlaylist) "載入中..." else "匯入清單", fontSize = 12.sp)
+                            Text(if (isSyncingPlaylist) "載入中..." else "匯入清單", fontSize = 16.sp)
                         }
                         if (stations.any { it.isExternal }) {
                             OutlinedButton(onClick = onClearExternal) {
-                                Text("清除", fontSize = 12.sp)
+                                Text("清除", fontSize = 16.sp)
                             }
                         }
                     }
                     if (playlistMessage != null) {
-                        Text(playlistMessage, fontSize = 11.sp, color = CaviraTheme.AccentEmerald)
+                        Text(playlistMessage, fontSize = 15.sp, color = CaviraTheme.AccentEmerald)
                     }
                 }
             }
         }
         if (radioError != null) {
-            item { Text(radioError, color = CaviraTheme.AccentRose, fontSize = 11.sp) }
+            item { Text(radioError, color = CaviraTheme.AccentRose, fontSize = 15.sp) }
         }
         items(filteredStations, key = { it.id }) { st ->
             val isSelected = currentStation?.id == st.id
@@ -1571,8 +1587,8 @@ private fun RadioInlineStudio(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(st.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
-                    Text("${st.freqOrTag}・${st.category}", fontSize = 11.sp, color = CaviraTheme.TextSecondary)
+                    Text(st.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.TextPrimary)
+                    Text("${st.freqOrTag}・${st.category}", fontSize = 15.sp, color = CaviraTheme.TextSecondary)
                 }
                 if (isSelected && isRadioBuffering) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CaviraTheme.AccentCyan)
@@ -1586,7 +1602,7 @@ private fun RadioInlineStudio(
                         }
                     }
                 } else {
-                    Text("收聽", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
+                    Text("收聽", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = CaviraTheme.AccentCyan)
                 }
             }
         }
@@ -1602,7 +1618,7 @@ private fun StudioTogglePill(
 ) {
     Box(
         modifier = Modifier
-            .height(34.dp)
+            .height(46.dp)
             .background(if (selected) accent.copy(alpha = 0.2f) else CaviraTheme.BgSurface, RoundedCornerShape(10.dp))
             .border(1.dp, if (selected) accent else CaviraTheme.BorderSubtle, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
@@ -1611,7 +1627,7 @@ private fun StudioTogglePill(
     ) {
         Text(
             label,
-            fontSize = 12.sp,
+            fontSize = 16.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) accent else CaviraTheme.TextSecondary,
             maxLines = 1
@@ -1644,7 +1660,7 @@ private fun StudioMiniRadioBar(
                 isPlaying -> "LIVE"
                 else -> "暫停"
             },
-            fontSize = 11.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             color = if (isPlaying) CaviraTheme.AccentEmerald else CaviraTheme.AccentAmber,
             modifier = Modifier.weight(1f),
@@ -1653,10 +1669,10 @@ private fun StudioMiniRadioBar(
         )
         Row {
             IconButton(onClick = onToggle, modifier = Modifier.size(28.dp)) {
-                Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp))
             }
             IconButton(onClick = onStop, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.Stop, null, tint = CaviraTheme.AccentRose, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Stop, null, tint = CaviraTheme.AccentRose, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -1680,7 +1696,7 @@ private fun StudioNavAppSwitch(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .height(46.dp)
                     .background(
                         if (selected) Brush.horizontalGradient(listOf(Color(0xFF0284C7), Color(0xFF38BDF8)))
                         else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
@@ -1691,7 +1707,7 @@ private fun StudioNavAppSwitch(
             ) {
                 Text(
                     app.label,
-                    fontSize = 11.sp,
+                    fontSize = 15.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) Color.White else CaviraTheme.TextSecondary
                 )
@@ -1708,44 +1724,46 @@ private fun StudioBottomDock(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF0D131F), RoundedCornerShape(14.dp))
-            .border(1.dp, CaviraTheme.BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            .background(Color(0xFF0D131F), RoundedCornerShape(16.dp))
+            .border(1.dp, CaviraTheme.BorderSubtle, RoundedCornerShape(16.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         MainTab.entries.forEach { tab ->
             val selected = tab == activeTab
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
+                    .widthIn(min = 84.dp)
+                    .height(66.dp)
                     .background(
-                        if (selected) CaviraTheme.AccentBlue.copy(alpha = 0.25f) else Color.Transparent,
-                        RoundedCornerShape(10.dp)
+                        if (selected) CaviraTheme.AccentBlue.copy(alpha = 0.30f) else CaviraTheme.BgSurface,
+                        RoundedCornerShape(12.dp)
                     )
                     .border(
-                        1.dp,
-                        if (selected) CaviraTheme.AccentCyan.copy(alpha = 0.7f) else Color.Transparent,
-                        RoundedCornerShape(10.dp)
+                        1.5.dp,
+                        if (selected) CaviraTheme.AccentCyan else CaviraTheme.BorderSubtle,
+                        RoundedCornerShape(12.dp)
                     )
-                    .clickable { onTabSelect(tab) },
+                    .clickable { onTabSelect(tab) }
+                    .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
                         tab.icon,
                         null,
-                        tint = if (selected) CaviraTheme.AccentCyan else CaviraTheme.TextMuted,
-                        modifier = Modifier.size(16.dp)
+                        tint = if (selected) CaviraTheme.AccentCyan else CaviraTheme.TextSecondary,
+                        modifier = Modifier.size(22.dp)
                     )
                     Text(
                         tab.label,
-                        fontSize = 9.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) CaviraTheme.TextPrimary else CaviraTheme.TextMuted,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) Color.White else CaviraTheme.TextSecondary,
                         maxLines = 1
                     )
                 }

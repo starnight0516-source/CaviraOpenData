@@ -1,6 +1,7 @@
 package com.cavira.opendata.data
 
 import com.cavira.opendata.model.CctvFeed
+import com.cavira.opendata.model.ChargerStation
 import com.cavira.opendata.model.ParkingLot
 import com.cavira.opendata.model.RoadSection1968
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,9 @@ class TdxClient(
 
     private data class CachedParking(val list: List<ParkingLot>, val fetchedAtMs: Long)
     private val parkingCache = mutableMapOf<String, CachedParking>()
+
+    private data class CachedChargers(val list: List<ChargerStation>, val fetchedAtMs: Long)
+    private val chargerCache = mutableMapOf<String, CachedChargers>()
 
     private val ttlMs = 8 * 60 * 1000L
 
@@ -83,7 +87,7 @@ class TdxClient(
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10000
-                readTimeout = 10000
+                readTimeout = 12000
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Accept", "application/json")
             }
@@ -100,7 +104,7 @@ class TdxClient(
     suspend fun fetchFreewayCctvs(forceRefresh: Boolean = false): List<CctvFeed> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedCctvs.isNotEmpty() && now - cctvFetchedAtMs < ttlMs) return@withContext cachedCctvs
-        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=18&%24format=JSON"
+        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/CCTV/Freeway?%24top=30&%24format=JSON"
         val raw = tdxGet(url) ?: return@withContext cachedCctvs
         runCatching {
             val arr = extractArray(raw, "CCTVs")
@@ -141,7 +145,7 @@ class TdxClient(
     suspend fun fetchFreewayLiveSections(forceRefresh: Boolean = false): List<RoadSection1968> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedSections.isNotEmpty() && now - sectionFetchedAtMs < ttlMs) return@withContext cachedSections
-        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/Live/Freeway?%24top=20&%24format=JSON"
+        val url = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/Live/Freeway?%24top=30&%24format=JSON"
         val raw = tdxGet(url) ?: return@withContext cachedSections
         runCatching {
             val arr = extractArray(raw, "LiveTraffics")
@@ -164,7 +168,7 @@ class TdxClient(
                         sectionName = "路段 $sectionId",
                         kmRange = "即時偵測",
                         northSpeed = speed,
-                        southSpeed = (speed + (i % 5) - 2).coerceIn(15, 120),
+                        southSpeed = speed,
                         eventNote = note
                     )
                 )
@@ -189,14 +193,15 @@ class TdxClient(
             if (!forceRefresh && now - cached.fetchedAtMs < ttlMs) return@withContext cached.list
         }
 
-        val infoUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/CarPark/City/$cityCode?%24top=40&%24format=JSON"
-        val availUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/ParkingAvailability/City/$cityCode?%24top=60&%24format=JSON"
+        // 拉取最多 250 筆停車場基本資料與即時空位，並在本地依 GPS 距離排序，避免只抓到前 40 筆遠離定位的站點
+        val infoUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/CarPark/City/$cityCode?%24top=250&%24format=JSON"
+        val availUrl = "https://tdx.transportdata.tw/api/basic/v1/Parking/OffStreet/ParkingAvailability/City/$cityCode?%24top=250&%24format=JSON"
 
         val infoRaw = tdxGet(infoUrl) ?: return@withContext parkingCache[cityCode]?.list.orEmpty()
         val availRaw = tdxGet(availUrl)
 
         runCatching {
-            val availMap = mutableMapOf<String, Pair<Int, Int>>()
+            val availMap = mutableMapOf<String, Triple<Int, Int, String>>()
             if (availRaw != null) {
                 val avArr = extractArray(availRaw, "ParkingAvailabilities")
                 for (i in 0 until avArr.length()) {
@@ -204,7 +209,9 @@ class TdxClient(
                     val id = o.optString("CarParkID")
                     val spaces = o.optInt("AvailableSpaces", -1)
                     val total = o.optInt("TotalSpaces", 0)
-                    if (id.isNotBlank()) availMap[id] = spaces to total
+                    val dataTime = o.optString("DataCollectTime", "")
+                    val hhmm = if (dataTime.length >= 16) dataTime.substring(11, 16) else ""
+                    if (id.isNotBlank()) availMap[id] = Triple(spaces, total, hhmm)
                 }
             }
 
@@ -215,37 +222,90 @@ class TdxClient(
                 val id = o.optString("CarParkID", "cp_$i")
                 val nameObj = o.optJSONObject("CarParkName")
                 val name = nameObj?.optString("Zh_tw") ?: o.optString("CarParkID", "停車場")
-                val address = o.optString("Address", county)
+                val address = o.optString("Address", county).ifBlank { county }
                 val pos = o.optJSONObject("Position")
                 val cpLat = pos?.optDouble("PositionLat", Double.NaN) ?: Double.NaN
                 val cpLng = pos?.optDouble("PositionLon", Double.NaN) ?: Double.NaN
                 if (cpLat.isNaN() || cpLng.isNaN()) continue
 
                 val distKm = haversineKm(lat, lng, cpLat, cpLng)
-                val avPair = availMap[id]
-                val totalSpaces = (avPair?.second ?: o.optInt("TotalSpaces", 0)).coerceAtLeast(0)
-                val availSpaces = (avPair?.first ?: -1).coerceAtLeast(0)
-                val chargeDesc = o.optString("ChargeDescription", "依現場公告")
-                val shortFee = chargeDesc.take(18).ifBlank { "依現場公告" }
+                val avInfo = availMap[id]
+                val totalSpaces = (avInfo?.second ?: o.optInt("TotalSpaces", 0)).coerceAtLeast(0)
+                val availSpaces = (avInfo?.first ?: -1)
+                val isLive = availSpaces >= 0
+                val chargeDesc = o.optString("ChargeDescription", "依現場公告").replace("\n", " ")
+                val shortFee = chargeDesc.take(28).ifBlank { "依現場公告" }
 
                 list.add(
                     ParkingLot(
                         name = name,
                         address = address,
-                        available = if (avPair != null && avPair.first >= 0) availSpaces else totalSpaces,
+                        available = if (isLive) availSpaces else 0,
                         total = totalSpaces,
                         feePerHour = shortFee,
                         distanceKm = ((distKm * 10).roundToInt()) / 10.0,
                         lat = cpLat,
                         lng = cpLng,
-                        isLive = (avPair != null && avPair.first >= 0)
+                        isLive = isLive,
+                        updatedAt = avInfo?.third ?: ""
                     )
                 )
             }
-            val sorted = list.sortedBy { it.distanceKm }.take(20)
+            val sorted = list.sortedBy { it.distanceKm }.take(40)
             if (sorted.isNotEmpty()) parkingCache[cityCode] = CachedParking(sorted, now)
             sorted
         }.getOrElse { parkingCache[cityCode]?.list.orEmpty() }
+    }
+
+    suspend fun fetchCityChargers(
+        county: String,
+        lat: Double,
+        lng: Double,
+        forceRefresh: Boolean = false
+    ): List<ChargerStation> = withContext(Dispatchers.IO) {
+        val cityCode = TaiwanTownships.tdxCityCodeByCounty[county] ?: "Hsinchu"
+        val now = System.currentTimeMillis()
+        chargerCache[cityCode]?.let { cached ->
+            if (!forceRefresh && now - cached.fetchedAtMs < ttlMs) return@withContext cached.list
+        }
+
+        val url = "https://tdx.transportdata.tw/api/basic/v1/EV/Station/City/$cityCode?%24top=100&%24format=JSON"
+        val raw = tdxGet(url) ?: return@withContext chargerCache[cityCode]?.list.orEmpty()
+        runCatching {
+            val arr = extractArray(raw, "Stations")
+            val list = mutableListOf<ChargerStation>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val nameObj = o.optJSONObject("StationName")
+                val name = nameObj?.optString("Zh_tw") ?: o.optString("StationID", "充電站")
+                val opName = o.optString("OperatorID", "EV").ifBlank { "EV" }
+                val addr = o.optJSONObject("Location")?.optString("Address")?.ifBlank { county } ?: county
+                val pos = o.optJSONObject("Position")
+                val stLat = pos?.optDouble("PositionLat", Double.NaN) ?: Double.NaN
+                val stLng = pos?.optDouble("PositionLon", Double.NaN) ?: Double.NaN
+                if (stLat.isNaN() || stLng.isNaN()) continue
+                val distKm = haversineKm(lat, lng, stLat, stLng)
+                list.add(
+                    ChargerStation(
+                        name = name,
+                        operator = opName,
+                        address = addr,
+                        connectorInfo = "點擊導航前往站點",
+                        available = 1,
+                        total = 1,
+                        distanceKm = ((distKm * 10).roundToInt()) / 10.0,
+                        powerKw = 0,
+                        feePerKwh = "依現場/App公告",
+                        lat = stLat,
+                        lng = stLng,
+                        isLive = true
+                    )
+                )
+            }
+            val sorted = list.sortedBy { it.distanceKm }.take(30)
+            if (sorted.isNotEmpty()) chargerCache[cityCode] = CachedChargers(sorted, now)
+            sorted
+        }.getOrElse { chargerCache[cityCode]?.list.orEmpty() }
     }
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

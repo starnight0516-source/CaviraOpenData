@@ -18,7 +18,8 @@ data class ChargerStation(
     val powerKw: Int,
     val feePerKwh: String,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val isLive: Boolean = true
 )
 
 data class ParkingLot(
@@ -30,7 +31,8 @@ data class ParkingLot(
     val distanceKm: Double,
     val lat: Double,
     val lng: Double,
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val updatedAt: String = ""
 )
 
 data class RoadSection1968(
@@ -125,5 +127,5 @@ data class DashboardState(
     val radioStations: List<RadioStation>,
     val lastUpdated: String,
     val isLiveApiConnected: Boolean = false,
-    val tdxStatusText: String = "備援清單"
+    val tdxStatusText: String = "連線中"
 )
